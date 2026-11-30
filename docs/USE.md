@@ -72,9 +72,14 @@ PROFILES
 PINNED EXECUTION
   <name> [args...]        Run the agent's CLI pinned to that profile. A bare
                           profile name is short for run.
-  run <name> [args...]    Run the agent's CLI pinned to a profile.
-  shell <name>            Open an interactive subshell pinned to a profile.
-  env <name>              Print exports. Use: eval "$(agpin env work)"
+  run [name] [args...]    Run the agent's CLI pinned to a profile. With no
+                          name, or a first argument that is a flag, the
+                          profile comes from the .agpin covering this
+                          directory.
+  shell [name]            Open an interactive subshell pinned to a profile,
+                          or to the .agpin's when no name is given.
+  env [name]              Print exports. Use: eval "$(agpin env work)"
+                          With no name, the .agpin's profile.
   path <name>             Print a profile's config root.
   which [--label] [--explain]
                           Which profile this shell is pinned to, if any.
@@ -87,6 +92,30 @@ PINNED EXECUTION
                           no agent teams, so desktop and app are unchanged.
                           --explain adds what it reaches and what to know
                           before turning it on.
+
+DIRECTORIES
+  here                    Which .agpin covers this directory, and why. The
+                          lookup walks up through the parents, never down,
+                          and the nearest file that covers it wins.
+  here <name> [--scope here|below] [--only PATH]... [--at] [--force]
+                          Write ./.agpin naming a profile, and trust it.
+                          --scope here covers this directory alone; below,
+                          the default, everything under it too. --only
+                          limits it to subdirectories, relative to here.
+                          --at makes it count only where it is, so a copy
+                          elsewhere is ignored.
+  here --name             Print the profile alone, for scripts.
+  here --remove           Delete ./.agpin and forget that it was trusted.
+  trust [path]            Trust a .agpin, exactly as it is now, after showing
+                          it. A file is ignored until trusted, and any edit
+                          makes it untrusted again. With no path, the nearest
+                          .agpin walking up.
+  untrust [path]          Stop trusting one.
+  autopin [--shell bash|zsh|fish]
+                          Print a hook that pins the shell as you cd: into a
+                          directory a trusted .agpin covers, and out again.
+                          It only ever removes a pin it made. Add to your rc
+                          file: eval "$(agpin autopin)"
 
 IDEs
   code <name> [path] [--app NAME] [--new-instance]
@@ -133,8 +162,10 @@ SHELL
                           what each line does. Nothing is written anywhere.
   guard [--shell bash|zsh|fish]
                           Print a shell function that refuses to run the agent
-                          unpinned, and turns a leading profile name into a
-                          pinned run. bash and zsh share one form; fish gets
+                          unpinned, and turns a leading profile name, or a
+                          trusted .agpin covering the directory, into a pinned
+                          run. Pinned, it refuses when a .agpin here names
+                          another profile. bash and zsh share one form; fish gets
                           its own, chosen by --shell or by reading $SHELL when
                           --shell is not given. Add to your rc file:
                             eval "$(agpin guard)"

@@ -105,6 +105,7 @@ Worth adding to ~/.zshrc (zsh, from $SHELL):
 
   eval "$(/Users/alex/.local/bin/agpin guard)"           # refuse to run the agent unpinned
   eval "$(/Users/alex/.local/bin/agpin completion zsh)"  # tab-complete commands and profile names
+  # eval "$(/Users/alex/.local/bin/agpin autopin)"       # optional: pin from .agpin files as you cd
   PROMPT='$(/Users/alex/.local/bin/agpin which --label 2>/dev/null) %~ %# '
 
 Another shell: agpin shellrc --shell bash|zsh|fish, or --explain for all three.
@@ -151,6 +152,7 @@ Worth adding to ~/.zshrc (zsh, from $SHELL):
 
   eval "$(agpin guard)"           # refuse to run the agent unpinned
   eval "$(agpin completion zsh)"  # tab-complete commands and profile names
+  # eval "$(agpin autopin)"       # optional: pin from .agpin files as you cd
   PROMPT='$(agpin which --label 2>/dev/null) %~ %# '
 
 Another shell: agpin shellrc --shell bash|zsh|fish, or --explain for all three.

@@ -43,36 +43,49 @@ set -u
 # credential or an agent state file.
 if [ "${1:-}" = "which" ] && [ "${2:-}" = "--label" ]; then
     _fp_root=${CLAUDE_CONFIG_DIR:-}
-    [ -n "$_fp_root" ] || exit 1
+    if [ -z "$_fp_root" ]; then
+        # Unpinned, the label can still come from a .agpin covering this
+        # directory, and deciding that means reading and checking the file,
+        # which is the slow path's job. Here only the cheap question is
+        # asked: is there a .agpin anywhere above at all? `cd -P .` makes PWD
+        # physical without a fork, and the walk is string work and `test`.
+        # With none, this is the old answer, exit 1; with one, fall through.
+        cd -P . 2>/dev/null || exit 1
+        _fp_dir=$PWD
+        while [ ! -f "${_fp_dir%/}/.agpin" ]; do
+            [ -n "$_fp_dir" ] && [ "$_fp_dir" != "/" ] || exit 1
+            _fp_dir=${_fp_dir%/*}
+        done
+    else
+        _fp_base=${_fp_root##*/}
+        case "$_fp_base" in
+            .claude-*)
+                printf '%s\n' "${_fp_base#.claude-}"
+                exit 0
+                ;;
+        esac
 
-    _fp_base=${_fp_root##*/}
-    case "$_fp_base" in
-        .claude-*)
-            printf '%s\n' "${_fp_base#.claude-}"
-            exit 0
-            ;;
-    esac
-
-    # The default root is the one root whose basename says nothing at all
-    # (".claude"), so for that root alone the registered name is used
-    # (docs/FACTS.md F06; see label_for_root below for the full reasoning).
-    # Every other root never touches the registry.
-    if [ "$_fp_root" = "$HOME/.claude" ]; then
-        _fp_reg=${AGENT_PROFILE_REGISTRY:-$HOME/.config/agent-profiles}
-        if [ -d "$_fp_reg" ]; then
-            for _fp_conf in "$_fp_reg"/*.conf; do
-                [ -f "$_fp_conf" ] || continue
-                if [ "$(sed -n 's/^root=//p' "$_fp_conf" | head -1)" = "$_fp_root" ]; then
-                    _fp_name=${_fp_conf##*/}
-                    printf '%s\n' "${_fp_name%.conf}"
-                    exit 0
-                fi
-            done
+        # The default root is the one root whose basename says nothing at all
+        # (".claude"), so for that root alone the registered name is used
+        # (docs/FACTS.md F06; see label_for_root below for the full reasoning).
+        # Every other root never touches the registry.
+        if [ "$_fp_root" = "$HOME/.claude" ]; then
+            _fp_reg=${AGENT_PROFILE_REGISTRY:-$HOME/.config/agent-profiles}
+            if [ -d "$_fp_reg" ]; then
+                for _fp_conf in "$_fp_reg"/*.conf; do
+                    [ -f "$_fp_conf" ] || continue
+                    if [ "$(sed -n 's/^root=//p' "$_fp_conf" | head -1)" = "$_fp_root" ]; then
+                        _fp_name=${_fp_conf##*/}
+                        printf '%s\n' "${_fp_name%.conf}"
+                        exit 0
+                    fi
+                done
+            fi
         fi
-    fi
 
-    printf '%s\n' "$_fp_base"
-    exit 0
+        printf '%s\n' "$_fp_base"
+        exit 0
+    fi
 fi
 
 AGENT_PROFILE_VERSION="0.11.0"
@@ -2069,9 +2082,20 @@ without --purge to get the list of paths, and delete them yourself."
 # run, shell, env, path
 # ---------------------------------------------------------------------------
 
+# A launcher given no profile, or whose first argument is a flag meant for the
+# agent, takes the profile from the .agpin covering this directory. A first
+# argument that is neither stays a profile name, so a typo is still "no such
+# profile" rather than a prompt sent to whichever account the directory names.
 cmd_run() {
-    [ $# -ge 1 ] || die "usage: $SELF run <profile> [args...]"
-    _run_name="$1"; shift
+    case "${1:-}" in
+        ''|-*)
+            dir_pick_profile run
+            _run_name=$_dpp_name
+            ;;
+        *)
+            _run_name="$1"; shift
+            ;;
+    esac
     require_profile "$_run_name"
     _run_agent=$(profile_agent "$_run_name")
     _run_bin=$(agent_def "$_run_agent" binary)
@@ -2081,7 +2105,10 @@ cmd_run() {
 }
 
 cmd_shell() {
-    [ $# -ge 1 ] || die "usage: $SELF shell <profile>"
+    if [ $# -eq 0 ]; then
+        dir_pick_profile shell
+        set -- "$_dpp_name"
+    fi
     require_profile "$1"
     _sh_shell="${SHELL:-/bin/bash}"
     printf 'Pinned to %s. Type exit to leave.\n' "$1" >&2
@@ -2089,7 +2116,10 @@ cmd_shell() {
 }
 
 cmd_env() {
-    [ $# -ge 1 ] || die "usage: eval \"\$($SELF env <profile>)\""
+    if [ $# -eq 0 ]; then
+        dir_pick_profile env
+        set -- "$_dpp_name"
+    fi
     require_profile "$1"
     _env_agent=$(profile_agent "$1")
     _env_root=$(profile_root "$1")
@@ -2271,13 +2301,41 @@ cmd_which() {
         if [ "$_wh_teams" = "1" ]; then
             printf '  %s=1   (agent teams on)\n' "$_wh_teams_var"
         fi
+        dir_resolve
+        if [ "$_dr_state" = "ok" ]; then
+            if [ "$(reg_get "$_dr_name" root)" = "$_wh_root" ]; then
+                printf '  %s    %s agrees\n' "$DIRFILE_NAME" "$_dr_file"
+            else
+                printf '  %s    %s names %s, so the guarded %s refuses here\n' \
+                    "$DIRFILE_NAME" "$_dr_file" "$_dr_name" "$(agent_def "$_wh_agent" binary)"
+            fi
+        fi
         return 0
     done
+
+    # Nothing pinned. A trusted .agpin covering this directory is what the
+    # guarded agent and run would pin to, so the label shows that profile:
+    # the prompt then says which account a run started here would use.
+    dir_resolve
+    if [ "$_dr_state" = "ok" ]; then
+        _wh_dagent=$(profile_agent "$_dr_name")
+        if [ -n "$_wh_label_only" ]; then
+            label_for_root "$_wh_dagent" "$(profile_root "$_dr_name")"
+            return 0
+        fi
+        printf 'Not pinned, but this directory uses %s.\n' "$_dr_name"
+        printf '  file      %s\n' "$_dr_file"
+        printf 'claude, with the guard installed, and %s run pin to it here.\n' "$SELF"
+        # shellcheck disable=SC2016  # literal help text; the user types this
+        printf 'Pin the shell with: eval "$(%s env)"\n' "$SELF"
+        return 0
+    fi
 
     if [ -n "$_wh_label_only" ]; then
         return 1
     fi
     printf 'Not pinned to any profile.\n'
+    dir_problem 2>&1
     if [ -n "$AGENT_PROFILE_EXPLAIN" ]; then
         printf '\n'
         printf 'This shell has none of these set: '
@@ -2293,6 +2351,865 @@ cmd_which() {
         printf 'Pin with: eval "$(%s env <profile>)"\n' "$SELF"
     fi
     return 0
+}
+
+# ---------------------------------------------------------------------------
+# Directory files: .agpin
+#
+# A file named .agpin in a directory names the profile to use there, so that
+# standing in /work/clientA is enough to say which account the work belongs
+# to. The first line that is not a comment is the profile name, alone. Three
+# optional settings follow it, one per line:
+#
+#   scope here|below   below (the default) is the directory holding the file
+#                      and everything under it; here is that directory alone
+#   only <path>        only these subdirectories, relative to the file's own
+#                      directory, and under them when the scope is below.
+#                      May repeat. The file's own directory is then not
+#                      covered, because it is not one of the paths named
+#   at <path>          the file counts only while it sits in exactly this
+#                      directory, so a copy, a move or a clone elsewhere is
+#                      inert rather than quietly pinning somewhere new
+#
+# Lookup walks up from the current directory through its parents, never down
+# into children, and the nearest file that covers the current directory wins.
+# A file whose scope does not cover it is skipped and the walk goes on, so a
+# `scope here` file deeper down does not hide the one above it from the
+# directories beside it. Paths are compared physically, after symlinks, on
+# both sides, so a symlinked checkout and its target agree.
+#
+# A file is honoured only once it is trusted. A cloned repository can ship a
+# .agpin, and while it can only name a profile that already exists on this
+# machine, that is still enough to send a customer's work to the wrong
+# account. So the trust list holds the file's path and the sha256 of its
+# exact bytes, outside every root, beside the registry. `here` trusts what it
+# writes; anything else, and any edit at all, needs `trust` before it counts.
+#
+# Nothing here writes inside a root, and the file names a profile rather than
+# a root, so it carries nothing that could be shared between two roots.
+# ---------------------------------------------------------------------------
+
+DIRFILE_NAME=".agpin"
+: "${AGENT_PROFILE_TRUST_FILE:=$AGENT_PROFILE_REGISTRY/trusted-agpin}"
+
+# trim_ws <string>: leading and trailing whitespace removed, without a fork.
+# The lookup runs on every prompt in a directory that has a file, so a sed per
+# line would be paid for over and over.
+trim_ws() {
+    _tw=$1
+    _tw=${_tw#"${_tw%%[![:space:]]*}"}
+    _tw=${_tw%"${_tw##*[![:space:]]}"}
+    printf '%s' "$_tw"
+}
+
+# phys_dir <dir>: the directory with every symlink resolved, empty when it
+# does not exist.
+phys_dir() {
+    (cd -P -- "$1" 2>/dev/null && pwd -P)
+}
+
+# file_sha256 <file>: the hex digest. shasum is on every Mac, sha256sum on
+# every Linux, and python3 is the dependency the rest of the tool already has.
+file_sha256() {
+    if command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | cut -d' ' -f1
+    elif command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        python3 -c '
+import hashlib, sys
+with open(sys.argv[1], "rb") as fh:
+    print(hashlib.sha256(fh.read()).hexdigest())
+' "$1"
+    fi
+}
+
+# dirfile_rel_ok <path>: is this usable as an `only` path? Relative, and never
+# climbing out of the file's own directory, since a file may only speak for
+# what is under it.
+dirfile_rel_ok() {
+    case "$1" in
+        ''|/*|..|../*|*/..|*/../*) return 1 ;;
+    esac
+    return 0
+}
+
+# dirfile_parse <file>
+#
+# Sets _dp_name, _dp_scope (here or below), _dp_only (one path per line, or
+# empty), _dp_at (or empty) and, on failure, _dp_error. Strict on purpose: an
+# unknown setting is an error rather than ignored, because a misspelt `scope`
+# that silently became the default would widen the file's reach.
+dirfile_parse() {
+    _dp_name=""
+    _dp_scope="below"
+    _dp_scope_set=""
+    _dp_only=""
+    _dp_at=""
+    _dp_error=""
+    _dp_n=0
+    while IFS= read -r _dp_line || [ -n "$_dp_line" ]; do
+        _dp_n=$((_dp_n + 1))
+        _dp_line=$(trim_ws "${_dp_line%%#*}")
+        [ -n "$_dp_line" ] || continue
+        _dp_key=${_dp_line%%[[:space:]]*}
+        _dp_val=$(trim_ws "${_dp_line#"$_dp_key"}")
+
+        if [ -z "$_dp_name" ]; then
+            if [ -n "$_dp_val" ] || ! valid_name "$_dp_key"; then
+                _dp_error="line $_dp_n: the first line must be a profile name on its own, found '$_dp_line'"
+                return 1
+            fi
+            _dp_name=$_dp_key
+            continue
+        fi
+
+        case "$_dp_key" in
+            scope)
+                case "$_dp_val" in
+                    here|below) ;;
+                    *) _dp_error="line $_dp_n: scope is here or below, not '$_dp_val'"; return 1 ;;
+                esac
+                if [ -n "$_dp_scope_set" ]; then
+                    _dp_error="line $_dp_n: scope is set twice"
+                    return 1
+                fi
+                _dp_scope=$_dp_val
+                _dp_scope_set=1
+                ;;
+            only)
+                _dp_val=${_dp_val%/}
+                if ! dirfile_rel_ok "$_dp_val"; then
+                    _dp_error="line $_dp_n: only takes a path relative to the file, inside its directory, not '$_dp_val'"
+                    return 1
+                fi
+                _dp_only="$_dp_only$_dp_val
+"
+                ;;
+            at)
+                case "$_dp_val" in
+                    /*) ;;
+                    *) _dp_error="line $_dp_n: at takes an absolute path, not '$_dp_val'"; return 1 ;;
+                esac
+                if [ -n "$_dp_at" ]; then
+                    _dp_error="line $_dp_n: at is set twice"
+                    return 1
+                fi
+                _dp_at=$_dp_val
+                ;;
+            *)
+                _dp_error="line $_dp_n: unknown setting '$_dp_key' (known: scope, only, at)"
+                return 1
+                ;;
+        esac
+    done < "$1"
+
+    if [ -z "$_dp_name" ]; then
+        _dp_error="it names no profile"
+        return 1
+    fi
+    return 0
+}
+
+# dirfile_covers <dir> <cwd>: does the file just parsed, sitting in <dir>,
+# cover <cwd>? Both physical. Sets _dc_why to the reason when it does not.
+dirfile_covers() {
+    _dc_dir="$1"
+    _dc_cwd="$2"
+    _dc_why=""
+
+    if [ -n "$_dp_at" ]; then
+        _dc_at=$(phys_dir "$_dp_at")
+        [ -n "$_dc_at" ] || _dc_at=$_dp_at
+        if [ "$_dc_at" != "$_dc_dir" ]; then
+            _dc_why="it says at $_dp_at, and it sits in $_dc_dir"
+            return 1
+        fi
+    fi
+
+    if [ -z "$_dp_only" ]; then
+        _dc_targets=$_dc_dir
+    else
+        _dc_targets=$(printf '%s' "$_dp_only" | while IFS= read -r _dc_p; do
+            printf '%s/%s\n' "${_dc_dir%/}" "$_dc_p"
+        done)
+    fi
+
+    # A newline-separated list read line by line, so a path with a space in
+    # it stays one path.
+    _dc_hit=""
+    _dc_ifs=$IFS
+    IFS='
+'
+    for _dc_t in $_dc_targets; do
+        if [ "$_dc_cwd" = "$_dc_t" ]; then
+            _dc_hit=1
+            break
+        fi
+        if [ "$_dp_scope" = "below" ]; then
+            case "$_dc_cwd" in
+                "${_dc_t%/}"/*) _dc_hit=1; break ;;
+            esac
+        fi
+    done
+    IFS=$_dc_ifs
+    [ -z "$_dc_hit" ] || return 0
+
+    if [ -n "$_dp_only" ]; then
+        _dc_why="it covers only $(printf '%s' "$_dp_only" | tr '\n' ' ' | sed 's/ $//; s/ /, /g'), and this is none of them"
+    else
+        _dc_why="its scope is here, and this is a directory under it"
+    fi
+    return 1
+}
+
+# trust_key <file>: the path the trust list records, the file's own directory
+# resolved physically, so the same file reached two ways is one entry.
+trust_key() {
+    _tk_dir=$(phys_dir "$(dirname "$1")")
+    printf '%s/%s\n' "${_tk_dir%/}" "${1##*/}"
+}
+
+# dirfile_trust_state <file>: trusted, changed (the path is listed with other
+# bytes) or untrusted.
+dirfile_trust_state() {
+    [ -f "$AGENT_PROFILE_TRUST_FILE" ] || { printf 'untrusted\n'; return 0; }
+    _dts_key=$(trust_key "$1")
+    _dts_sum=$(file_sha256 "$1")
+    _dts_listed=$(awk -F '\t' -v p="$_dts_key" '$2 == p { print $1 }' "$AGENT_PROFILE_TRUST_FILE")
+    if [ -z "$_dts_listed" ]; then
+        printf 'untrusted\n'
+    elif printf '%s\n' "$_dts_listed" | grep -qxF "$_dts_sum"; then
+        printf 'trusted\n'
+    else
+        printf 'changed\n'
+    fi
+}
+
+# trust_forget <file>: drop every line for this path. Succeeds either way.
+trust_forget() {
+    [ -f "$AGENT_PROFILE_TRUST_FILE" ] || return 0
+    _tf_key=$(trust_key "$1")
+    awk -F '\t' -v p="$_tf_key" '$2 != p' "$AGENT_PROFILE_TRUST_FILE" \
+        > "$AGENT_PROFILE_TRUST_FILE.new" \
+        && mv "$AGENT_PROFILE_TRUST_FILE.new" "$AGENT_PROFILE_TRUST_FILE"
+}
+
+# trust_record <file>: trust these exact bytes at this path, replacing
+# whatever the list said about the path before.
+trust_record() {
+    mkdir -p "$(dirname "$AGENT_PROFILE_TRUST_FILE")" \
+        || die "could not create '$(dirname "$AGENT_PROFILE_TRUST_FILE")'"
+    trust_forget "$1"
+    printf '%s\t%s\n' "$(file_sha256 "$1")" "$(trust_key "$1")" >> "$AGENT_PROFILE_TRUST_FILE" \
+        || die "could not write '$AGENT_PROFILE_TRUST_FILE'"
+    chmod 600 "$AGENT_PROFILE_TRUST_FILE" 2>/dev/null || true
+}
+
+# dir_resolve: walk up from the current directory.
+#
+# Sets _dr_state to one of
+#   none       no file covers this directory
+#   ok         _dr_name is the profile, from _dr_file, trusted and registered
+#   untrusted  _dr_file covers it but is not trusted (_dr_trust says how)
+#   unknown    _dr_file is trusted but names a profile not registered here
+#   invalid    _dr_file cannot be read; _dr_msg says why
+# and _dr_skipped to the files passed over on the way up, one "file: why" per
+# line. The first file that covers the directory ends the walk whatever its
+# state, so an untrusted file never lets a parent's file speak instead.
+dir_resolve() {
+    _dr_state="none"
+    _dr_file=""
+    _dr_name=""
+    _dr_msg=""
+    _dr_trust=""
+    _dr_skipped=""
+    _dr_cwd=$(pwd -P 2>/dev/null) || return 0
+    _dr_dir=$_dr_cwd
+    while :; do
+        _dr_f="${_dr_dir%/}/$DIRFILE_NAME"
+        if [ -f "$_dr_f" ]; then
+            if ! dirfile_parse "$_dr_f"; then
+                _dr_state="invalid"
+                _dr_file=$_dr_f
+                _dr_msg=$_dp_error
+                return 0
+            fi
+            if dirfile_covers "$_dr_dir" "$_dr_cwd"; then
+                _dr_file=$_dr_f
+                _dr_name=$_dp_name
+                _dr_trust=$(dirfile_trust_state "$_dr_f")
+                if [ "$_dr_trust" != "trusted" ]; then
+                    _dr_state="untrusted"
+                elif ! profile_exists "$_dp_name"; then
+                    _dr_state="unknown"
+                else
+                    _dr_state="ok"
+                fi
+                return 0
+            fi
+            _dr_skipped="$_dr_skipped$_dr_f: $_dc_why
+"
+        fi
+        [ "$_dr_dir" != "/" ] || break
+        _dr_dir=${_dr_dir%/*}
+        [ -n "$_dr_dir" ] || _dr_dir="/"
+    done
+    return 0
+}
+
+# dir_problem: why the file dir_resolve stopped at cannot be used, and what to
+# do about it, on stderr. Silent for none and ok.
+dir_problem() {
+    case "$_dr_state" in
+        untrusted)
+            if [ "$_dr_trust" = "changed" ]; then
+                printf '%s names %s, but it changed after it was trusted, so it is not used.\n' \
+                    "$_dr_file" "$_dr_name" >&2
+            else
+                printf '%s names %s, but it is not trusted, so it is not used.\n' \
+                    "$_dr_file" "$_dr_name" >&2
+            fi
+            printf 'Read it, then trust it with: %s trust %s\n' "$SELF" "$(shell_quote "$(dirname "$_dr_file")")" >&2
+            ;;
+        unknown)
+            printf "%s names profile '%s', which does not exist on this machine (try: %s list).\n" \
+                "$_dr_file" "$_dr_name" "$SELF" >&2
+            ;;
+        invalid)
+            printf '%s cannot be used: %s\n' "$_dr_file" "$_dr_msg" >&2
+            ;;
+    esac
+}
+
+# pinned_root_of <name>: what this shell has in the variable that profile's
+# agent reads, empty when nothing is pinned.
+pinned_root_of() {
+    _pro_var=$(agent_def "$(profile_agent "$1")" envvar)
+    eval "printf '%s\n' \"\${$_pro_var:-}\""
+}
+
+# dir_pick_profile <command>: the profile the directory names, for a launcher
+# that was given none. Sets _dpp_name, or dies saying why there is none. Not
+# called in a command substitution, so the die reaches the user.
+#
+# Refuses when the shell is already pinned to another profile. One of the two
+# is wrong and this tool cannot know which, which is precisely the slip it
+# exists to stop. Naming a profile on the command line is the way through, so
+# an explicit choice always wins over the directory.
+dir_pick_profile() {
+    dir_resolve
+    case "$_dr_state" in
+        ok) ;;
+        none)
+            die "no profile named, and no $DIRFILE_NAME covers this directory
+Name one: $SELF $1 <profile>, or write one here: $SELF here <profile>"
+            ;;
+        *)
+            dir_problem
+            die "no profile named, and the $DIRFILE_NAME here cannot be used"
+            ;;
+    esac
+    _dpp_name=$_dr_name
+    _dpp_pinned=$(pinned_root_of "$_dpp_name")
+    if [ -n "$_dpp_pinned" ] && [ "$_dpp_pinned" != "$(profile_root "$_dpp_name")" ]; then
+        die "this shell is pinned to $(label_for_root "$(profile_agent "$_dpp_name")" "$_dpp_pinned"), and $_dr_file names $_dpp_name
+Refusing, since one of the two is wrong. Name the profile to choose: $SELF $1 $_dpp_name"
+    fi
+    printf 'Using %s, from %s\n' "$_dpp_name" "$_dr_file" >&2
+}
+
+# ---------------------------------------------------------------------------
+# here
+#
+#   here                      what applies in this directory, and why
+#   here --name               the profile alone, for scripts and the guard;
+#                             exits 1 with nothing usable, saying why on
+#                             stderr unless there is simply no file
+#   here --check              exits 1, saying why, when the shell is pinned to
+#                             one profile and a trusted file here names
+#                             another; the guard calls this before every run
+#   here <profile> [options]  write ./.agpin and trust it
+#   here --remove             delete ./.agpin and forget its trust
+# ---------------------------------------------------------------------------
+
+cmd_here() {
+    _hr_mode="report"
+    _hr_name=""
+    _hr_scope=""
+    _hr_only=""
+    _hr_at=""
+    _hr_force=""
+    _hr_usage="Try: $SELF here [<profile> [--scope here|below] [--only PATH]... [--at] [--force]] | --name | --remove"
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --name)    _hr_mode="name" ;;
+            --check)   _hr_mode="check" ;;
+            --remove)  _hr_mode="remove" ;;
+            --explain) AGENT_PROFILE_EXPLAIN=1 ;;
+            --force)   _hr_force=1 ;;
+            --at)      _hr_at=1 ;;
+            --scope)
+                shift; [ $# -gt 0 ] || die "--scope needs here or below"
+                case "$1" in
+                    here|below) _hr_scope="$1" ;;
+                    *) die "--scope is here or below, not '$1'" ;;
+                esac
+                ;;
+            --only)
+                shift; [ $# -gt 0 ] || die "--only needs a path"
+                _hr_p=${1%/}
+                dirfile_rel_ok "$_hr_p" || die "--only takes a path relative to this directory, inside it, not '$1'"
+                _hr_only="$_hr_only$_hr_p
+"
+                ;;
+            -*) die "here: unknown option '$1'
+$_hr_usage" ;;
+            *)
+                [ -z "$_hr_name" ] || die "here takes one profile, not '$1' as well
+$_hr_usage"
+                _hr_name="$1"
+                ;;
+        esac
+        shift
+    done
+
+    if [ -n "$_hr_name" ]; then
+        [ "$_hr_mode" = "report" ] || die "a profile name cannot go with --$_hr_mode
+$_hr_usage"
+        here_write
+        return $?
+    fi
+    if [ -n "$_hr_scope$_hr_only$_hr_at$_hr_force" ]; then
+        die "--scope, --only, --at and --force are for writing a file, and need a profile
+$_hr_usage"
+    fi
+
+    case "$_hr_mode" in
+        name)
+            dir_resolve
+            if [ "$_dr_state" = "ok" ]; then
+                printf '%s\n' "$_dr_name"
+                return "$EX_OK"
+            fi
+            dir_problem
+            return "$EX_ERR"
+            ;;
+        check)
+            dir_resolve
+            [ "$_dr_state" = "ok" ] || return "$EX_OK"
+            _hr_pinned=$(pinned_root_of "$_dr_name")
+            if [ -n "$_hr_pinned" ] && [ "$_hr_pinned" != "$(profile_root "$_dr_name")" ]; then
+                _hr_agent=$(profile_agent "$_dr_name")
+                printf 'Refusing to run %s: this shell is pinned to %s, and %s names %s.\n' \
+                    "$(agent_def "$_hr_agent" binary)" \
+                    "$(label_for_root "$_hr_agent" "$_hr_pinned")" "$_dr_file" "$_dr_name" >&2
+                printf 'One of the two is wrong, and running would write to whichever it is.\n' >&2
+                printf 'Use the directory'"'"'s:  %s run %s\n' "$SELF" "$_dr_name" >&2
+                printf 'Or keep the pin:     command %s [args...]\n' "$(agent_def "$_hr_agent" binary)" >&2
+                return "$EX_ERR"
+            fi
+            return "$EX_OK"
+            ;;
+        remove)
+            _hr_file="$(pwd -P)/$DIRFILE_NAME"
+            [ -f "$_hr_file" ] || die "there is no $DIRFILE_NAME in this directory to remove"
+            rm -f "$_hr_file" || die "could not remove $_hr_file"
+            trust_forget "$_hr_file"
+            printf 'Removed %s, and forgot that it was trusted.\n' "$_hr_file"
+            return "$EX_OK"
+            ;;
+    esac
+
+    here_report
+}
+
+# here_write: the writing form of `here`, from cmd_here's options.
+here_write() {
+    require_profile "$_hr_name"
+    _hw_dir=$(pwd -P) || die "cannot resolve the current directory"
+    _hw_file="${_hw_dir%/}/$DIRFILE_NAME"
+
+    if [ -e "$_hw_file" ] && [ -z "$_hr_force" ]; then
+        _hw_had=""
+        dirfile_parse "$_hw_file" 2>/dev/null && _hw_had=" naming $_dp_name"
+        die "$_hw_file already exists$_hw_had
+Replace it with: $SELF here $_hr_name --force"
+    fi
+
+    {
+        printf '# Written by %s here. Trusted on this machine only: edit it, and it\n' "$SELF"
+        printf '# needs %s trust again before it counts.\n' "$SELF"
+        printf '%s\n' "$_hr_name"
+        [ -z "$_hr_scope" ] || [ "$_hr_scope" = "below" ] || printf 'scope %s\n' "$_hr_scope"
+        printf '%s' "$_hr_only" | while IFS= read -r _hw_p; do
+            printf 'only %s\n' "$_hw_p"
+        done
+        [ -z "$_hr_at" ] || printf 'at %s\n' "$_hw_dir"
+    } > "$_hw_file" || die "could not write $_hw_file"
+    trust_record "$_hw_file"
+
+    dirfile_parse "$_hw_file" || die "internal: wrote a file that does not parse: $_dp_error"
+    printf 'Wrote %s: %s for %s.\n' "$_hw_file" "$_hr_name" "$(dirfile_reach "$_hw_dir")"
+    printf 'Trusted on this machine. Edit it by hand and it needs %s trust again.\n' "$SELF"
+    [ -z "$_hr_at" ] || printf 'It counts only where it is: moved or copied anywhere else, it is ignored.\n'
+    printf 'Next: claude, with the guard installed, or %s run, pins to %s here.\n' "$SELF" "$_hr_name"
+    return "$EX_OK"
+}
+
+# dirfile_reach <dir>: in words, what the file just parsed covers.
+dirfile_reach() {
+    if [ -n "$_dp_only" ]; then
+        _drc_list=$(printf '%s' "$_dp_only" | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
+        if [ "$_dp_scope" = "here" ]; then
+            printf 'only %s, not what is under it' "$_drc_list"
+        else
+            printf 'only %s, and everything under it' "$_drc_list"
+        fi
+    elif [ "$_dp_scope" = "here" ]; then
+        printf 'this directory only, not what is under it'
+    else
+        printf 'this directory and everything under it'
+    fi
+}
+
+# here_report: the bare form of `here`.
+here_report() {
+    dir_resolve
+
+    if [ -n "$_dr_skipped" ]; then
+        _hrp_skip=1
+    else
+        _hrp_skip=""
+    fi
+
+    case "$_dr_state" in
+        none)
+            printf 'No %s covers this directory.\n' "$DIRFILE_NAME"
+            ;;
+        ok)
+            dirfile_parse "$_dr_file"
+            printf 'This directory uses %s.\n' "$_dr_name"
+            printf '  file     %s\n' "$_dr_file"
+            printf '  covers   %s\n' "$(dirfile_reach "$(dirname "$_dr_file")" | sed 's/^this directory/its directory/')"
+            [ -z "$_dp_at" ] || printf '  at       %s, and nowhere else\n' "$_dp_at"
+            printf '  trusted  yes\n'
+            _hrp_pinned=$(pinned_root_of "$_dr_name")
+            if [ -z "$_hrp_pinned" ]; then
+                printf 'This shell is not pinned. claude, with the guard installed, and %s run pin to %s here.\n' \
+                    "$SELF" "$_dr_name"
+            elif [ "$_hrp_pinned" = "$(profile_root "$_dr_name")" ]; then
+                printf 'This shell is pinned to %s as well.\n' "$_dr_name"
+            else
+                printf 'This shell is pinned to %s, so the guarded claude refuses here until the two agree.\n' \
+                    "$(label_for_root "$(profile_agent "$_dr_name")" "$_hrp_pinned")"
+            fi
+            ;;
+        *)
+            dir_problem 2>&1
+            ;;
+    esac
+
+    if [ -n "$_hrp_skip" ]; then
+        printf '\nPassed over on the way up, because they do not cover this directory:\n'
+        printf '%s' "$_dr_skipped" | sed 's/^/  /'
+    fi
+
+    if [ -n "$AGENT_PROFILE_EXPLAIN" ]; then
+        printf '\n'
+        printf 'The lookup walks up from here through the parent directories, never into\n'
+        printf 'children, and the nearest %s that covers this directory wins. A file is\n' "$DIRFILE_NAME"
+        printf 'used only once it is trusted: %s here trusts what it writes, and any other\n' "$SELF"
+        printf 'file, or any edit, needs %s trust. The trust list is %s,\n' "$SELF" "$AGENT_PROFILE_TRUST_FILE"
+        printf 'outside every root. A file holds a profile name and these settings:\n'
+        printf '  scope here|below   this directory alone, or it and everything under it\n'
+        printf '  only <path>        only these subdirectories, relative to the file\n'
+        printf '  at <path>          only while the file sits in exactly this directory\n'
+    fi
+
+    case "$_dr_state" in
+        none|ok) return "$EX_OK" ;;
+        *)       return "$EX_ERR" ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# trust, untrust
+# ---------------------------------------------------------------------------
+
+# dirfile_target <command> [path]: the file a trust command acts on. A
+# directory means the .agpin in it; nothing means the nearest one walking up,
+# whether or not it covers this directory, since that is the one a reader
+# standing here is looking at. Sets _dt_file, or dies.
+dirfile_target() {
+    _dt_cmd="$1"
+    _dt_arg="${2:-}"
+    if [ -n "$_dt_arg" ]; then
+        if [ -d "$_dt_arg" ]; then
+            _dt_file="${_dt_arg%/}/$DIRFILE_NAME"
+        else
+            _dt_file="$_dt_arg"
+        fi
+        [ "${_dt_file##*/}" = "$DIRFILE_NAME" ] || die "$_dt_cmd works on files named $DIRFILE_NAME, not '${_dt_file##*/}'"
+        [ -f "$_dt_file" ] || die "there is no $DIRFILE_NAME at $_dt_file"
+        _dt_file=$(trust_key "$_dt_file")
+        return 0
+    fi
+    _dt_dir=$(pwd -P)
+    while :; do
+        if [ -f "${_dt_dir%/}/$DIRFILE_NAME" ]; then
+            _dt_file="${_dt_dir%/}/$DIRFILE_NAME"
+            return 0
+        fi
+        [ "$_dt_dir" != "/" ] || break
+        _dt_dir=${_dt_dir%/*}
+        [ -n "$_dt_dir" ] || _dt_dir="/"
+    done
+    die "no $DIRFILE_NAME here or in any parent directory"
+}
+
+cmd_trust() {
+    _ct_path=""
+    for _ct_arg in "$@"; do
+        case "$_ct_arg" in
+            -*) die "trust: unknown option '$_ct_arg' (try: $SELF trust [path])" ;;
+            *)  [ -z "$_ct_path" ] || die "trust takes one path"; _ct_path="$_ct_arg" ;;
+        esac
+    done
+    dirfile_target trust "$_ct_path"
+
+    if ! dirfile_parse "$_dt_file"; then
+        die "$_dt_file cannot be used, so it was not trusted: $_dp_error"
+    fi
+
+    printf '%s:\n' "$_dt_file"
+    sed 's/^/  | /' "$_dt_file"
+    printf '\n'
+
+    if [ "$(dirfile_trust_state "$_dt_file")" = "trusted" ]; then
+        printf 'Already trusted, exactly as it is. Nothing to do.\n'
+        return "$EX_OK"
+    fi
+    trust_record "$_dt_file"
+    if [ -n "$_dp_at" ] && [ "$(phys_dir "$_dp_at")" != "$(dirname "$_dt_file")" ]; then
+        printf 'Note: it says at %s, so where it sits now it is ignored all the same.\n' "$_dp_at"
+    fi
+    printf 'Trusted: %s for %s.\n' "$_dp_name" "$(dirfile_reach "$(dirname "$_dt_file")" | sed 's/^this directory/its directory/')"
+    if ! profile_exists "$_dp_name"; then
+        printf "There is no profile '%s' on this machine yet, so it does nothing until there is.\n" "$_dp_name"
+    fi
+    printf 'Any edit to it, even one character, needs %s trust again.\n' "$SELF"
+    return "$EX_OK"
+}
+
+cmd_untrust() {
+    _cu_path=""
+    for _cu_arg in "$@"; do
+        case "$_cu_arg" in
+            -*) die "untrust: unknown option '$_cu_arg' (try: $SELF untrust [path])" ;;
+            *)  [ -z "$_cu_path" ] || die "untrust takes one path"; _cu_path="$_cu_arg" ;;
+        esac
+    done
+    dirfile_target untrust "$_cu_path"
+
+    if [ "$(dirfile_trust_state "$_dt_file")" = "untrusted" ]; then
+        printf '%s was not trusted. Nothing to do.\n' "$_dt_file"
+        return "$EX_OK"
+    fi
+    trust_forget "$_dt_file"
+    printf 'No longer trusted: %s. It is ignored until %s trust is run on it again.\n' "$_dt_file" "$SELF"
+    return "$EX_OK"
+}
+
+# ---------------------------------------------------------------------------
+# autopin
+#
+# An opt-in shell hook that pins the shell as it moves: cd into a directory a
+# trusted .agpin covers and the shell is pinned to that profile, cd out and the
+# pin is taken away again. It only ever takes away a pin it made itself. The
+# variables it set are recorded in AGENT_PROFILE_AUTOPIN and
+# AGENT_PROFILE_AUTOPIN_VARS, and a pin made any other way, by eval of env or
+# by a shell opened with `shell`, is left exactly as it is, with a warning
+# when a directory disagrees with it.
+#
+# `autopin` prints the hook; the hook calls `autopin --step` on every change
+# of directory and evals what it prints. Everything that decides lives in
+# --step, so the three shells' hooks are a few lines each and cannot disagree.
+# ---------------------------------------------------------------------------
+
+# quote_for <shell> <value>: a literal for that shell's eval. fish's single
+# quotes take backslash escapes, the POSIX ones do not.
+quote_for() {
+    case "$1" in
+        fish) printf "'%s'" "$(printf '%s' "$2" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")" ;;
+        *)    shell_quote "$2" ;;
+    esac
+}
+
+# emit_set <shell> <var> <value>, emit_unset <shell> <var>
+emit_set() {
+    case "$1" in
+        fish) printf 'set -gx %s %s\n' "$2" "$(quote_for fish "$3")" ;;
+        *)    printf 'export %s=%s\n' "$2" "$(quote_for posix "$3")" ;;
+    esac
+}
+emit_unset() {
+    case "$1" in
+        fish) printf 'set -e %s\n' "$2" ;;
+        *)    printf 'unset %s\n' "$2" ;;
+    esac
+}
+
+# autopin_pin <shell> <name>: the lines that pin to a profile and record that
+# the hook did it.
+autopin_pin() {
+    _ap_agent=$(profile_agent "$2")
+    _ap_var=$(agent_def "$_ap_agent" envvar)
+    _ap_vars=$_ap_var
+    emit_set "$1" "$_ap_var" "$(profile_root "$2")"
+    for _ap_pair in $(profile_extra_env "$2"); do
+        emit_set "$1" "${_ap_pair%%=*}" "${_ap_pair#*=}"
+        _ap_vars="$_ap_vars ${_ap_pair%%=*}"
+    done
+    emit_set "$1" AGENT_PROFILE_AUTOPIN "$2"
+    emit_set "$1" AGENT_PROFILE_AUTOPIN_VARS "$_ap_vars"
+}
+
+autopin_step() {
+    _as_shell="$1"
+    dir_resolve
+    _as_target=""
+    [ "$_dr_state" != "ok" ] || _as_target=$_dr_name
+    _as_auto=${AGENT_PROFILE_AUTOPIN:-}
+
+    if [ -n "$_as_auto" ]; then
+        _as_auto_root=""
+        _as_have=""
+        if profile_exists "$_as_auto"; then
+            _as_auto_root=$(reg_get "$_as_auto" root)
+            _as_have=$(pinned_root_of "$_as_auto")
+        fi
+        if [ -n "$_as_auto_root" ] && [ "$_as_have" = "$_as_auto_root" ]; then
+            [ "$_as_target" != "$_as_auto" ] || return "$EX_OK"
+            for _as_v in ${AGENT_PROFILE_AUTOPIN_VARS:-}; do
+                case "$_as_v" in
+                    ''|*[!A-Za-z0-9_]*) continue ;;
+                esac
+                emit_unset "$_as_shell" "$_as_v"
+            done
+            emit_unset "$_as_shell" AGENT_PROFILE_AUTOPIN
+            emit_unset "$_as_shell" AGENT_PROFILE_AUTOPIN_VARS
+            if [ -n "$_as_target" ]; then
+                autopin_pin "$_as_shell" "$_as_target"
+                printf 'Pinned to %s, from %s\n' "$_as_target" "$_dr_file" >&2
+            else
+                printf 'Unpinned: left the directories that pin %s.\n' "$_as_auto" >&2
+                dir_problem
+            fi
+            return "$EX_OK"
+        fi
+        # The pin has changed under the hook since it set it, so it is no
+        # longer the hook's to take away. Forget that it ever made one.
+        emit_unset "$_as_shell" AGENT_PROFILE_AUTOPIN
+        emit_unset "$_as_shell" AGENT_PROFILE_AUTOPIN_VARS
+    fi
+
+    _as_pinned=""
+    if [ -n "$_as_target" ]; then
+        _as_pinned=$(pinned_root_of "$_as_target")
+    else
+        for _as_agent in $KNOWN_AGENTS; do
+            _as_var=$(agent_def "$_as_agent" envvar)
+            eval "_as_pinned=\${$_as_var:-}"
+            [ -z "$_as_pinned" ] || break
+        done
+    fi
+
+    if [ -n "$_as_pinned" ]; then
+        if [ -n "$_as_target" ] && [ "$_as_pinned" != "$(profile_root "$_as_target")" ]; then
+            printf 'This shell is pinned to %s, and %s names %s.\n' \
+                "$(label_for_root "$(profile_agent "$_as_target")" "$_as_pinned")" "$_dr_file" "$_as_target" >&2
+            printf 'The pin was not made here, so it is left alone; the guarded claude refuses until they agree.\n' >&2
+        fi
+        return "$EX_OK"
+    fi
+
+    if [ -n "$_as_target" ]; then
+        autopin_pin "$_as_shell" "$_as_target"
+        printf 'Pinned to %s, from %s\n' "$_as_target" "$_dr_file" >&2
+    else
+        dir_problem
+    fi
+    return "$EX_OK"
+}
+
+cmd_autopin() {
+    _au_shell=""
+    _au_step=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --shell) shift; [ $# -gt 0 ] || die "--shell needs a value"; _au_shell="$1" ;;
+            --step)  _au_step=1 ;;
+            *)       die "autopin: unknown option '$1' (try: $SELF autopin --shell bash|zsh|fish)" ;;
+        esac
+        shift
+    done
+
+    if [ -z "$_au_shell" ]; then
+        case "${SHELL##*/}" in
+            fish) _au_shell="fish" ;;
+            zsh)  _au_shell="zsh" ;;
+            *)    _au_shell="bash" ;;
+        esac
+    fi
+    case "$_au_shell" in
+        bash|zsh|fish) ;;
+        *) die "autopin: unknown shell '$_au_shell' (known: bash, zsh, fish)" ;;
+    esac
+
+    if [ -n "$_au_step" ]; then
+        autopin_step "$_au_shell"
+        return $?
+    fi
+
+    _au_self=$(resolved_self)
+    case "$_au_shell" in
+        bash)
+            sed "s|@AP@|$_au_self|g" <<'AUTOBASH'
+_agpin_autopin() {
+    local _agpin_status=$?
+    if [ "${_agpin_autopin_pwd:-}" != "$PWD" ]; then
+        _agpin_autopin_pwd=$PWD
+        eval "$(@AP@ autopin --step --shell bash)"
+    fi
+    return $_agpin_status
+}
+case ";${PROMPT_COMMAND:-};" in
+    *";_agpin_autopin;"*) ;;
+    *) PROMPT_COMMAND="_agpin_autopin${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
+esac
+AUTOBASH
+            ;;
+        zsh)
+            sed "s|@AP@|$_au_self|g" <<'AUTOZSH'
+_agpin_autopin() {
+    eval "$(@AP@ autopin --step --shell zsh)"
+}
+autoload -Uz add-zsh-hook
+add-zsh-hook chpwd _agpin_autopin
+_agpin_autopin
+AUTOZSH
+            ;;
+        fish)
+            sed "s|@AP@|$_au_self|g" <<'AUTOFISH'
+function _agpin_autopin --on-variable PWD
+    @AP@ autopin --step --shell fish | source
+end
+_agpin_autopin
+AUTOFISH
+            ;;
+    esac
 }
 
 # ---------------------------------------------------------------------------
@@ -4635,6 +5552,15 @@ $_gp_bin() {
             $_gp_self run "\$@"
             return \$?
         fi
+        # Next, a trusted .agpin covering this directory. here --name prints
+        # nothing and fails when there is none, and says why on stderr when
+        # there is one it cannot use, which then precedes the refusal below.
+        local _agpin_here
+        if _agpin_here=\$($_gp_self here --name); then
+            printf '%s\\n' "Pinning to \$_agpin_here, from the $DIRFILE_NAME here." >&2
+            $_gp_self run "\$_agpin_here" "\$@"
+            return \$?
+        fi
         printf '%s\\n' "Refusing to run $_gp_bin unpinned." >&2
         printf '%s\\n' "Nothing is pinned, so this would write to the default root," >&2
         printf '%s\\n' "under whichever account last logged in there." >&2
@@ -4648,6 +5574,8 @@ $_gp_bin() {
         printf '%s\\n' "Override:         command $_gp_bin [args...]" >&2
         return 1
     fi
+    # Pinned. Refuse when a trusted $DIRFILE_NAME here names another profile.
+    $_gp_self here --check || return 1
     command $_gp_bin "\$@"
 }
 GUARD
@@ -4672,6 +5600,12 @@ function $_gf_bin
             $_gf_self run \$argv
             return \$status
         end
+        set -l _agpin_here ($_gf_self here --name)
+        if test \$status -eq 0
+            echo "Pinning to \$_agpin_here, from the $DIRFILE_NAME here." >&2
+            $_gf_self run \$_agpin_here \$argv
+            return \$status
+        end
         echo "Refusing to run $_gf_bin unpinned." >&2
         echo "Nothing is pinned, so this would write to the default root," >&2
         echo "under whichever account last logged in there." >&2
@@ -4685,6 +5619,7 @@ function $_gf_bin
         echo "Override:         command $_gf_bin \$argv" >&2
         return 1
     end
+    $_gf_self here --check; or return 1
     command $_gf_bin \$argv
 end
 GUARDFISH
@@ -4751,7 +5686,8 @@ cmd_shellrc() {
         printf 'The first refuses to run the agent with nothing pinned. The second completes\n'
         printf 'subcommands, flags and profile names, looked up when the shell asks rather\n'
         printf 'than baked in. The third shows which profile this shell is pinned to, derived\n'
-        printf 'fresh on every prompt, so it can never name the wrong account.\n'
+        printf 'fresh on every prompt, so it can never name the wrong account. The commented\n'
+        printf 'one is optional: it pins the shell from trusted .agpin files as you cd.\n'
         return "$EX_OK"
     fi
 
@@ -4776,6 +5712,7 @@ shellrc_block() {
             sed "s|@AP@|$_srb_self|g" <<'BASHRC'
   eval "$(@AP@ guard)"            # refuse to run the agent unpinned
   eval "$(@AP@ completion bash)"  # tab-complete commands and profile names
+  # eval "$(@AP@ autopin)"        # optional: pin from .agpin files as you cd
   PS1='$(@AP@ which --label 2>/dev/null) \w \$ '
 BASHRC
             ;;
@@ -4784,6 +5721,7 @@ BASHRC
             sed "s|@AP@|$_srb_self|g" <<'ZSHRC'
   eval "$(@AP@ guard)"           # refuse to run the agent unpinned
   eval "$(@AP@ completion zsh)"  # tab-complete commands and profile names
+  # eval "$(@AP@ autopin)"       # optional: pin from .agpin files as you cd
   PROMPT='$(@AP@ which --label 2>/dev/null) %~ %# '
 ZSHRC
             ;;
@@ -4792,6 +5730,7 @@ ZSHRC
             sed "s|@AP@|$_srb_self|g" <<'FISHRC'
   @AP@ guard --shell fish | source  # refuse to run the agent unpinned
   @AP@ completion fish | source     # tab-complete commands and profile names
+  # @AP@ autopin --shell fish | source  # optional: pin from .agpin files as you cd
   function fish_prompt
       set -l p (@AP@ which --label 2>/dev/null)
       echo -n "$p "(prompt_pwd)'> '
@@ -4842,7 +5781,7 @@ _@SELF@_complete() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cmds="new list ls remove run shell env path which teams guard shellrc desktop code idea app doctor verify explain completion version help"
+    cmds="new list ls remove run shell env path which teams here trust untrust autopin guard shellrc desktop code idea app doctor verify explain completion version help"
 
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$cmds $(__@SELF@_profiles)" -- "$cur") )
@@ -4880,6 +5819,22 @@ _@SELF@_complete() {
             ;;
         which)
             COMPREPLY=( $(compgen -W "--label --explain" -- "$cur") )
+            ;;
+        here)
+            case "$prev" in
+                --scope) COMPREPLY=( $(compgen -W "here below" -- "$cur") ); return 0 ;;
+                --only)  COMPREPLY=( $(compgen -d -- "$cur") ); return 0 ;;
+            esac
+            COMPREPLY=( $(compgen -W "$(__@SELF@_profiles) --scope --only --at --force --name --remove --explain" -- "$cur") )
+            ;;
+        trust|untrust)
+            COMPREPLY=( $(compgen -d -- "$cur") )
+            ;;
+        autopin)
+            case "$prev" in
+                --shell) COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ); return 0 ;;
+            esac
+            COMPREPLY=( $(compgen -W "--shell" -- "$cur") )
             ;;
         guard)
             case "$prev" in
@@ -4935,6 +5890,10 @@ _@SELF@() {
         'path:print the config root of a profile'
         'which:which profile this shell is pinned to'
         'teams:turn agent teams on or off for a profile'
+        'here:the .agpin for this directory, or write one'
+        'trust:trust a .agpin as it is now'
+        'untrust:stop trusting a .agpin'
+        'autopin:print the hook that pins the shell as you cd'
         'guard:print the unpinned-run guard'
         'shellrc:print the rc-file block for one shell'
         'desktop:launch the desktop app pinned to a profile'
@@ -4995,6 +5954,23 @@ _@SELF@() {
             _arguments '--label[print the bare label only]' \
                 '--explain[add why an unpinned shell matters]'
             ;;
+        here)
+            profiles=(${(f)"$(__@SELF@_profiles)"})
+            _describe -t profiles 'profile' profiles
+            _arguments '--scope[this directory alone, or everything under it]:scope:(here below)' \
+                '*--only[only this subdirectory]:path:_files -/' \
+                '--at[count only where the file is now]' \
+                '--force[replace an existing file]' \
+                '--name[print the profile alone]' \
+                '--remove[delete the file here]' \
+                '--explain[how the lookup works]'
+            ;;
+        trust|untrust)
+            _arguments '1:path:_files -/'
+            ;;
+        autopin)
+            _arguments '--shell[shell to target]:shell:(bash zsh fish)'
+            ;;
         guard)
             _arguments '--shell[shell to target]:shell:(bash zsh fish)'
             ;;
@@ -5049,6 +6025,10 @@ complete -c @SELF@ -n '__fish_use_subcommand' -a env -d 'Print exports, for eval
 complete -c @SELF@ -n '__fish_use_subcommand' -a path -d 'Print the config root of a profile'
 complete -c @SELF@ -n '__fish_use_subcommand' -a which -d 'Which profile this shell is pinned to'
 complete -c @SELF@ -n '__fish_use_subcommand' -a teams -d 'Turn agent teams on or off for a profile'
+complete -c @SELF@ -n '__fish_use_subcommand' -a here -d 'The .agpin for this directory, or write one'
+complete -c @SELF@ -n '__fish_use_subcommand' -a trust -d 'Trust a .agpin as it is now'
+complete -c @SELF@ -n '__fish_use_subcommand' -a untrust -d 'Stop trusting a .agpin'
+complete -c @SELF@ -n '__fish_use_subcommand' -a autopin -d 'Print the hook that pins the shell as you cd'
 complete -c @SELF@ -n '__fish_use_subcommand' -a guard -d 'Print the unpinned-run guard'
 complete -c @SELF@ -n '__fish_use_subcommand' -a shellrc -d 'Print the rc-file block for one shell'
 complete -c @SELF@ -n '__fish_use_subcommand' -a desktop -d 'Launch the desktop app pinned to a profile'
@@ -5063,7 +6043,14 @@ complete -c @SELF@ -n '__fish_use_subcommand' -a version -d 'Print the version'
 complete -c @SELF@ -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c @SELF@ -n '__fish_use_subcommand' -a '(__@SELF@_profiles)' -d Profile
 
-complete -c @SELF@ -n '__fish_seen_subcommand_from run shell env path desktop remove app code idea teams' -a '(__@SELF@_profiles)' -d Profile
+complete -c @SELF@ -n '__fish_seen_subcommand_from run shell env path desktop remove app code idea teams here' -a '(__@SELF@_profiles)' -d Profile
+complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l scope -d 'This directory alone, or everything under it' -a 'here below'
+complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l only -d 'Only this subdirectory' -a '(__fish_complete_directories)'
+complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l at -d 'Count only where the file is now'
+complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l force -d 'Replace an existing file'
+complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l name -d 'Print the profile alone'
+complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l remove -d 'Delete the file here'
+complete -c @SELF@ -n '__fish_seen_subcommand_from trust untrust' -a '(__fish_complete_directories)'
 complete -c @SELF@ -n '__fish_seen_subcommand_from teams' -a 'on off' -d State
 complete -c @SELF@ -n '__fish_seen_subcommand_from teams' -l explain -d 'What it reaches and what to know first'
 
@@ -5078,7 +6065,7 @@ complete -c @SELF@ -n '__fish_seen_subcommand_from app' -l icon -d '1024px PNG'
 complete -c @SELF@ -n '__fish_seen_subcommand_from app' -l explain -d 'Restore the full rationale'
 complete -c @SELF@ -n '__fish_seen_subcommand_from which' -l label -d 'Print the bare label only'
 complete -c @SELF@ -n '__fish_seen_subcommand_from which' -l explain -d 'Add why an unpinned shell matters'
-complete -c @SELF@ -n '__fish_seen_subcommand_from guard shellrc' -l shell -d 'Shell to target' -a 'bash zsh fish'
+complete -c @SELF@ -n '__fish_seen_subcommand_from guard shellrc autopin' -l shell -d 'Shell to target' -a 'bash zsh fish'
 complete -c @SELF@ -n '__fish_seen_subcommand_from shellrc' -l explain -d 'Print all three forms'
 complete -c @SELF@ -n '__fish_seen_subcommand_from doctor' -l keychain-scan -d 'Also scan the whole login Keychain'
 complete -c @SELF@ -n '__fish_seen_subcommand_from doctor verify' -l json -d 'Print as one JSON document'
@@ -5289,9 +6276,14 @@ PROFILES
 PINNED EXECUTION
   <name> [args...]        Run the agent's CLI pinned to that profile. A bare
                           profile name is short for run.
-  run <name> [args...]    Run the agent's CLI pinned to a profile.
-  shell <name>            Open an interactive subshell pinned to a profile.
-  env <name>              Print exports. Use: eval "$(@SELF@ env work)"
+  run [name] [args...]    Run the agent's CLI pinned to a profile. With no
+                          name, or a first argument that is a flag, the
+                          profile comes from the .agpin covering this
+                          directory.
+  shell [name]            Open an interactive subshell pinned to a profile,
+                          or to the .agpin's when no name is given.
+  env [name]              Print exports. Use: eval "$(@SELF@ env work)"
+                          With no name, the .agpin's profile.
   path <name>             Print a profile's config root.
   which [--label] [--explain]
                           Which profile this shell is pinned to, if any.
@@ -5304,6 +6296,30 @@ PINNED EXECUTION
                           no agent teams, so desktop and app are unchanged.
                           --explain adds what it reaches and what to know
                           before turning it on.
+
+DIRECTORIES
+  here                    Which .agpin covers this directory, and why. The
+                          lookup walks up through the parents, never down,
+                          and the nearest file that covers it wins.
+  here <name> [--scope here|below] [--only PATH]... [--at] [--force]
+                          Write ./.agpin naming a profile, and trust it.
+                          --scope here covers this directory alone; below,
+                          the default, everything under it too. --only
+                          limits it to subdirectories, relative to here.
+                          --at makes it count only where it is, so a copy
+                          elsewhere is ignored.
+  here --name             Print the profile alone, for scripts.
+  here --remove           Delete ./.agpin and forget that it was trusted.
+  trust [path]            Trust a .agpin, exactly as it is now, after showing
+                          it. A file is ignored until trusted, and any edit
+                          makes it untrusted again. With no path, the nearest
+                          .agpin walking up.
+  untrust [path]          Stop trusting one.
+  autopin [--shell bash|zsh|fish]
+                          Print a hook that pins the shell as you cd: into a
+                          directory a trusted .agpin covers, and out again.
+                          It only ever removes a pin it made. Add to your rc
+                          file: eval "$(@SELF@ autopin)"
 
 IDEs
   code <name> [path] [--app NAME] [--new-instance]
@@ -5350,8 +6366,10 @@ SHELL
                           what each line does. Nothing is written anywhere.
   guard [--shell bash|zsh|fish]
                           Print a shell function that refuses to run the agent
-                          unpinned, and turns a leading profile name into a
-                          pinned run. bash and zsh share one form; fish gets
+                          unpinned, and turns a leading profile name, or a
+                          trusted .agpin covering the directory, into a pinned
+                          run. Pinned, it refuses when a .agpin here names
+                          another profile. bash and zsh share one form; fish gets
                           its own, chosen by --shell or by reading $SHELL when
                           --shell is not given. Add to your rc file:
                             eval "$(@SELF@ guard)"
@@ -5441,6 +6459,10 @@ main() {
         path)     cmd_path "$@" ;;
         which)    cmd_which "$@" ;;
         teams)    cmd_teams "$@" ;;
+        here)     cmd_here "$@" ;;
+        trust)    cmd_trust "$@" ;;
+        untrust)  cmd_untrust "$@" ;;
+        autopin)  cmd_autopin "$@" ;;
         guard)    cmd_guard "$@" ;;
         shellrc)  cmd_shellrc "$@" ;;
         completion) cmd_completion "$@" ;;
