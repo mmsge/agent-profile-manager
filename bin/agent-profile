@@ -47,11 +47,10 @@ if [ "${1:-}" = "which" ] && [ "${2:-}" = "--label" ]; then
         # Unpinned, the label can still come from a .agpin covering this
         # directory, and deciding that means reading and checking the file,
         # which is the slow path's job. Here only the cheap question is
-        # asked: is there a .agpin anywhere above at all? `cd -P .` makes PWD
-        # physical without a fork, and the walk is string work and `test`.
+        # asked: is there a .agpin anywhere above at all? The walk is string
+        # work and `test` on PWD, the same path the slow path walks.
         # With none, this is the old answer, exit 1; with one, fall through.
-        cd -P . 2>/dev/null || exit 1
-        _fp_dir=$PWD
+        _fp_dir=${PWD:-}
         while [ ! -f "${_fp_dir%/}/.agpin" ]; do
             [ -n "$_fp_dir" ] && [ "$_fp_dir" != "/" ] || exit 1
             _fp_dir=${_fp_dir%/*}
@@ -2375,8 +2374,10 @@ cmd_which() {
 # into children, and the nearest file that covers the current directory wins.
 # A file whose scope does not cover it is skipped and the walk goes on, so a
 # `scope here` file deeper down does not hide the one above it from the
-# directories beside it. Paths are compared physically, after symlinks, on
-# both sides, so a symlinked checkout and its target agree.
+# directories beside it. The walk follows the path as the shell has it, so
+# every path shown is one the reader recognises; covering, `at` and the trust
+# list compare paths physically, after symlinks, so a symlinked checkout and
+# its target agree.
 #
 # A file is honoured only once it is trusted. A cloned repository can ship a
 # .agpin, and while it can only name a profile that already exists on this
@@ -2400,6 +2401,16 @@ trim_ws() {
     _tw=$1
     _tw=${_tw#"${_tw%%[![:space:]]*}"}
     _tw=${_tw%"${_tw##*[![:space:]]}"}
+}
+
+# logical_pwd: the current directory as the shell has it, symlinks and all,
+# falling back to the physical one when PWD does not name this directory.
+logical_pwd() {
+    if [ -n "${PWD:-}" ] && [ "$PWD" -ef . ]; then
+        printf '%s\n' "$PWD"
+    else
+        pwd -P
+    fi
 }
 
 # phys_dir <dir>: the directory with every symlink resolved, empty when it
@@ -2627,7 +2638,7 @@ dir_resolve() {
     _dr_trust=""
     _dr_skipped=""
     _dr_cwd=$(pwd -P 2>/dev/null) || return 0
-    _dr_dir=$_dr_cwd
+    _dr_dir=$(logical_pwd)
     while :; do
         _dr_f="${_dr_dir%/}/$DIRFILE_NAME"
         if [ -f "$_dr_f" ]; then
@@ -2637,7 +2648,7 @@ dir_resolve() {
                 _dr_msg=$_dp_error
                 return 0
             fi
-            if dirfile_covers "$_dr_dir" "$_dr_cwd"; then
+            if dirfile_covers "$(phys_dir "$_dr_dir")" "$_dr_cwd"; then
                 _dr_file=$_dr_f
                 _dr_name=$_dp_name
                 _dr_trust=$(dirfile_trust_state "$_dr_f")
@@ -2815,7 +2826,8 @@ $_hr_usage"
             return "$EX_OK"
             ;;
         remove)
-            _hr_file="$(pwd -P)/$DIRFILE_NAME"
+            _hr_file=$(logical_pwd)
+            _hr_file="${_hr_file%/}/$DIRFILE_NAME"
             [ -f "$_hr_file" ] || die "there is no $DIRFILE_NAME in this directory to remove"
             rm -f "$_hr_file" || die "could not remove $_hr_file"
             trust_forget "$_hr_file"
@@ -2830,7 +2842,7 @@ $_hr_usage"
 # here_write: the writing form of `here`, from cmd_here's options.
 here_write() {
     require_profile "$_hr_name"
-    _hw_dir=$(pwd -P) || die "cannot resolve the current directory"
+    _hw_dir=$(logical_pwd) || die "cannot resolve the current directory"
     _hw_file="${_hw_dir%/}/$DIRFILE_NAME"
 
     if [ -e "$_hw_file" ] && [ -z "$_hr_force" ]; then
@@ -2955,10 +2967,13 @@ dirfile_target() {
         fi
         [ "${_dt_file##*/}" = "$DIRFILE_NAME" ] || die "$_dt_cmd works on files named $DIRFILE_NAME, not '${_dt_file##*/}'"
         [ -f "$_dt_file" ] || die "there is no $DIRFILE_NAME at $_dt_file"
-        _dt_file=$(trust_key "$_dt_file")
+        case "$_dt_file" in
+            /*) ;;
+            *)  _dt_file="$(logical_pwd)/${_dt_file#./}" ;;
+        esac
         return 0
     fi
-    _dt_dir=$(pwd -P)
+    _dt_dir=$(logical_pwd)
     while :; do
         if [ -f "${_dt_dir%/}/$DIRFILE_NAME" ]; then
             _dt_file="${_dt_dir%/}/$DIRFILE_NAME"
@@ -2994,7 +3009,7 @@ cmd_trust() {
         return "$EX_OK"
     fi
     trust_record "$_dt_file"
-    if [ -n "$_dp_at" ] && [ "$(phys_dir "$_dp_at")" != "$(dirname "$_dt_file")" ]; then
+    if [ -n "$_dp_at" ] && [ "$(phys_dir "$_dp_at")" != "$(phys_dir "$(dirname "$_dt_file")")" ]; then
         printf 'Note: it says at %s, so where it sits now it is ignored all the same.\n' "$_dp_at"
     fi
     printf 'Trusted: %s for %s.\n' "$_dp_name" "$(dirfile_reach "$(dirname "$_dt_file")" | sed 's/^this directory/its directory/')"

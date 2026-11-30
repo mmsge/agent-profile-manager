@@ -316,7 +316,11 @@ fresh_path() {
 # AGENT_PROFILE_EXPLAIN and no PATH from the shell this runs in can reach
 # the example, so two machines generate the same block.
 in_fixture() {
+    # PWD is passed on because a shell always has it, and the .agpin
+    # examples print the directory as the shell names it. Without it, a
+    # fixture under a symlinked TMPDIR (/var on a Mac) prints /private/var.
     env -i \
+        PWD="$PWD" \
         HOME="$H" \
         USER="$DOC_USER" \
         SHELL="/bin/zsh" \

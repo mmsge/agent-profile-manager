@@ -195,6 +195,16 @@ case_a_symlinked_path_finds_the_same_file() {
     assert_equals "brygga" "$(ap_in "$HOME/link/x" here --name 2>&1)"
 }
 
+case_paths_are_shown_as_the_shell_names_them() {
+    # On a Mac the temporary directory is under /var, a symlink to
+    # /private/var. A message naming the resolved path would name a
+    # directory the reader never typed.
+    agpin_fixture
+    ln -s "$HOME/w/a" "$HOME/link"
+    out=$(cd "$HOME/link/x" && env -u CLAUDE_CONFIG_DIR AGENT_PROFILE_DRY_RUN=1 "$AP" run 2>&1 >/dev/null)
+    assert_contains "$out" "Using brygga, from $HOME/link/.agpin"
+}
+
 # ---------------------------------------------------------------------------
 # Trust
 # ---------------------------------------------------------------------------
@@ -594,6 +604,7 @@ run_case "only limits the file to subdirectories"             case_only_limits_t
 run_case "only with scope here is exact"                      case_only_with_scope_here_is_exact
 run_case "at makes a copy elsewhere inert"                    case_at_makes_a_copy_elsewhere_inert
 run_case "a symlinked path finds the same file"               case_a_symlinked_path_finds_the_same_file
+run_case "paths are shown as the shell names them"           case_paths_are_shown_as_the_shell_names_them
 run_case "an untrusted file is not used"                      case_an_untrusted_file_is_not_used
 run_case "an untrusted file does not let a parent speak"      case_an_untrusted_file_does_not_let_a_parent_speak
 run_case "trust makes it count"                               case_trust_makes_it_count
