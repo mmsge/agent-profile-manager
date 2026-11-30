@@ -570,6 +570,92 @@ ex_teams_off() {
     agpin teams brygga off
 }
 
+scenario here-write
+ex_here_write() {
+    two_profiles
+    mkdir -p "$H/work/brygga"
+    SHOWN='cd ~/work/brygga
+agpin here brygga'
+    (cd "$H/work/brygga" && agpin here brygga)
+}
+
+scenario here-report
+ex_here_report() {
+    two_profiles
+    mkdir -p "$H/work/brygga/api/src"
+    (cd "$H/work/brygga" && quiet here brygga)
+    SHOWN='cd ~/work/brygga/api/src
+agpin here'
+    (cd "$H/work/brygga/api/src" && agpin here)
+}
+
+scenario here-changed
+ex_here_changed() {
+    two_profiles
+    mkdir -p "$H/work/brygga"
+    (cd "$H/work/brygga" && quiet here brygga)
+    printf 'scope here\n' >> "$H/work/brygga/.agpin"
+    SHOWN='cd ~/work/brygga
+agpin here'
+    (cd "$H/work/brygga" && agpin here)
+}
+
+scenario here-trust
+ex_here_trust() {
+    two_profiles
+    mkdir -p "$H/work/brygga"
+    (cd "$H/work/brygga" && quiet here brygga)
+    printf 'scope here\n' >> "$H/work/brygga/.agpin"
+    SHOWN='agpin trust ~/work/brygga'
+    agpin trust "$H/work/brygga"
+}
+
+scenario guard-agpin
+ex_guard_agpin() {
+    two_profiles
+    mkdir -p "$H/work/havnelab"
+    (cd "$H/work/havnelab" && quiet here havnelab)
+    SHOWN='eval "$(agpin guard)"
+eval "$(agpin env brygga)"
+cd ~/work/havnelab
+claude'
+    (cd "$H/work/havnelab" && in_fixture CLAUDE_CONFIG_DIR="$H/.claude-brygga" \
+        "$BASH_BIN" -c 'eval "$(agpin guard)"; claude' 2>&1)
+    return 0
+}
+
+scenario err-agpin-untrusted
+ex_err_agpin_untrusted() {
+    two_profiles
+    mkdir -p "$H/src/cloned"
+    printf 'havnelab\n' > "$H/src/cloned/.agpin"
+    SHOWN='cd ~/src/cloned
+agpin run'
+    (cd "$H/src/cloned" && agpin run)
+}
+
+scenario err-agpin-none
+ex_err_agpin_none() {
+    two_profiles
+    mkdir -p "$H/src/elsewhere"
+    SHOWN='cd ~/src/elsewhere
+agpin run'
+    (cd "$H/src/elsewhere" && agpin run)
+}
+
+scenario err-agpin-disagrees
+ex_err_agpin_disagrees() {
+    two_profiles
+    mkdir -p "$H/work/havnelab"
+    (cd "$H/work/havnelab" && quiet here havnelab)
+    SHOWN='eval "$(agpin env brygga)"
+cd ~/work/havnelab
+agpin run'
+    (cd "$H/work/havnelab" && in_fixture CLAUDE_CONFIG_DIR="$H/.claude-brygga" \
+        "$BASH_BIN" "$H/.local/bin/agpin" run 2>&1)
+    return 0
+}
+
 scenario explain
 ex_explain() {
     two_profiles

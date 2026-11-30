@@ -2392,14 +2392,14 @@ cmd_which() {
 DIRFILE_NAME=".agpin"
 : "${AGENT_PROFILE_TRUST_FILE:=$AGENT_PROFILE_REGISTRY/trusted-agpin}"
 
-# trim_ws <string>: leading and trailing whitespace removed, without a fork.
-# The lookup runs on every prompt in a directory that has a file, so a sed per
-# line would be paid for over and over.
+# trim_ws <string>: sets _tw to the string with leading and trailing
+# whitespace removed. It sets a variable rather than printing, because a
+# command substitution forks, and the lookup runs on every prompt in a
+# directory that has a file.
 trim_ws() {
     _tw=$1
     _tw=${_tw#"${_tw%%[![:space:]]*}"}
     _tw=${_tw%"${_tw##*[![:space:]]}"}
-    printf '%s' "$_tw"
 }
 
 # phys_dir <dir>: the directory with every symlink resolved, empty when it
@@ -2450,10 +2450,12 @@ dirfile_parse() {
     _dp_n=0
     while IFS= read -r _dp_line || [ -n "$_dp_line" ]; do
         _dp_n=$((_dp_n + 1))
-        _dp_line=$(trim_ws "${_dp_line%%#*}")
+        trim_ws "${_dp_line%%#*}"
+        _dp_line=$_tw
         [ -n "$_dp_line" ] || continue
         _dp_key=${_dp_line%%[[:space:]]*}
-        _dp_val=$(trim_ws "${_dp_line#"$_dp_key"}")
+        trim_ws "${_dp_line#"$_dp_key"}"
+        _dp_val=$_tw
 
         if [ -z "$_dp_name" ]; then
             if [ -n "$_dp_val" ] || ! valid_name "$_dp_key"; then
@@ -2807,7 +2809,7 @@ $_hr_usage"
                     "$(label_for_root "$_hr_agent" "$_hr_pinned")" "$_dr_file" "$_dr_name" >&2
                 printf 'One of the two is wrong, and running would write to whichever it is.\n' >&2
                 printf 'Use the directory'"'"'s:  %s run %s\n' "$SELF" "$_dr_name" >&2
-                printf 'Or keep the pin:     command %s [args...]\n' "$(agent_def "$_hr_agent" binary)" >&2
+                printf 'Or keep the pin:      command %s [args...]\n' "$(agent_def "$_hr_agent" binary)" >&2
                 return "$EX_ERR"
             fi
             return "$EX_OK"

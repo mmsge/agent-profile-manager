@@ -1,0 +1,645 @@
+# shellcheck shell=bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# shellcheck disable=SC2317  # every case is invoked indirectly by run_case
+# shellcheck disable=SC2016  # the guard scripts are literal text for bash -c
+#
+# .agpin: the profile named by the directory, how it is found, when it is
+# trusted, and every command that acts on it.
+
+# agpin_fixture: a fresh HOME with two profiles and a tree to stand in.
+#   $HOME/w/a       brygga, written and trusted by here
+#   $HOME/w/a/x/y   a directory deep under it
+#   $HOME/w/b       nothing
+agpin_fixture() {
+    HOME=$(new_home); export HOME
+    "$AP" new brygga >/dev/null 2>&1
+    "$AP" new torg >/dev/null 2>&1
+    mkdir -p "$HOME/w/a/x/y" "$HOME/w/b"
+    (cd "$HOME/w/a" && "$AP" here brygga >/dev/null 2>&1)
+}
+
+# in_dir <dir> <command...>: run from a directory without moving the suite.
+in_dir() {
+    (cd "$1" && shift && "$@")
+}
+
+# ap_in <dir> [args...]: the tool, unpinned, from a directory.
+ap_in() {
+    _ai_dir="$1"; shift
+    (cd "$_ai_dir" && env -u CLAUDE_CONFIG_DIR -u AGENT_PROFILE_AUTOPIN -u AGENT_PROFILE_AUTOPIN_VARS "$AP" "$@")
+}
+
+# with_guard_in <dir> <script>: a shell with the guard installed and a stand-in
+# agent that reports its pin, from a directory.
+with_guard_in() {
+    mkdir -p "$HOME/gbin"
+    printf '#!/bin/sh\necho "agent ran: CCD=${CLAUDE_CONFIG_DIR:-unset} $*"\n' > "$HOME/gbin/claude"
+    chmod +x "$HOME/gbin/claude"
+    (cd "$1" && env -u CLAUDE_CONFIG_DIR PATH="$HOME/gbin:$PATH" \
+        "${BASH:-/bin/bash}" -c "eval \"\$($AP guard)\"; $2" 2>&1)
+}
+
+# ---------------------------------------------------------------------------
+# Writing and the format
+# ---------------------------------------------------------------------------
+
+case_here_writes_the_profile_name() {
+    agpin_fixture
+    assert_equals "brygga" "$(grep -v '^#' "$HOME/w/a/.agpin")"
+}
+
+case_here_refuses_an_unknown_profile() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/b" here nobody 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "no such profile 'nobody'" || return
+    [ ! -e "$HOME/w/b/.agpin" ] || fail "a file was written for an unknown profile"
+}
+
+case_here_refuses_to_overwrite_without_force() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a" here torg 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "already exists naming brygga" || return
+    assert_contains "$out" "--force" || return
+    ap_in "$HOME/w/a" here torg --force >/dev/null 2>&1
+    assert_equals "torg" "$(ap_in "$HOME/w/a/x" here --name 2>&1)"
+}
+
+case_here_writes_every_setting() {
+    agpin_fixture
+    ap_in "$HOME/w/b" here torg --scope here --only api --only web/ --at >/dev/null 2>&1
+    body=$(grep -v '^#' "$HOME/w/b/.agpin")
+    assert_equals "torg
+scope here
+only api
+only web
+at $HOME/w/b" "$body"
+}
+
+case_here_rejects_an_only_path_that_climbs_out() {
+    agpin_fixture
+    for p in ../x /abs a/../../b ..; do
+        out=$(ap_in "$HOME/w/b" here torg --only "$p" 2>&1); status=$?
+        assert_status 1 "$status" "--only $p: $out" || return
+    done
+}
+
+case_comments_and_blank_lines_are_ignored() {
+    agpin_fixture
+    printf '\n# the client\n  brygga   # trailing comment\n\nscope below\n' > "$HOME/w/b/.agpin"
+    "$AP" trust "$HOME/w/b" >/dev/null 2>&1
+    assert_equals "brygga" "$(ap_in "$HOME/w/b" here --name 2>&1)"
+}
+
+case_an_unknown_setting_makes_the_file_unusable() {
+    # A misspelt scope must not quietly become the default and widen the
+    # file's reach.
+    agpin_fixture
+    printf 'brygga\nscop here\n' > "$HOME/w/b/.agpin"
+    out=$(ap_in "$HOME/w/b" here 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "unknown setting 'scop'" || return
+    out=$("$AP" trust "$HOME/w/b" 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "was not trusted"
+}
+
+case_the_first_line_must_be_a_name_alone() {
+    agpin_fixture
+    printf 'profile brygga\n' > "$HOME/w/b/.agpin"
+    out=$(ap_in "$HOME/w/b" here 2>&1)
+    assert_contains "$out" "the first line must be a profile name on its own"
+}
+
+case_here_remove_deletes_and_forgets() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a" here --remove 2>&1); status=$?
+    assert_status 0 "$status" "$out" || return
+    [ ! -e "$HOME/w/a/.agpin" ] || { fail "the file is still there"; return; }
+    if grep -q "/w/a/.agpin" "$HOME/.config/agent-profiles/trusted-agpin" 2>/dev/null; then
+        fail "the trust entry was kept"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Lookup
+# ---------------------------------------------------------------------------
+
+case_lookup_finds_the_file_in_a_parent() {
+    agpin_fixture
+    assert_equals "brygga" "$(ap_in "$HOME/w/a/x/y" here --name 2>&1)"
+}
+
+case_lookup_never_looks_into_children() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w" here --name 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_equals "" "$out"
+}
+
+case_the_nearest_file_wins() {
+    agpin_fixture
+    (cd "$HOME/w/a/x" && "$AP" here torg >/dev/null 2>&1)
+    assert_equals "torg" "$(ap_in "$HOME/w/a/x/y" here --name 2>&1)" || return
+    assert_equals "brygga" "$(ap_in "$HOME/w/a" here --name 2>&1)"
+}
+
+case_scope_here_covers_its_directory_alone() {
+    agpin_fixture
+    (cd "$HOME/w/a/x" && "$AP" here torg --scope here >/dev/null 2>&1)
+    assert_equals "torg" "$(ap_in "$HOME/w/a/x" here --name 2>&1)" || return
+    # Under it, the file is passed over and the parent's speaks instead.
+    assert_equals "brygga" "$(ap_in "$HOME/w/a/x/y" here --name 2>&1)" || return
+    out=$(ap_in "$HOME/w/a/x/y" here 2>&1)
+    assert_contains "$out" "Passed over on the way up" || return
+    assert_contains "$out" "its scope is here"
+}
+
+case_only_limits_the_file_to_subdirectories() {
+    agpin_fixture
+    mkdir -p "$HOME/w/b/api/v1" "$HOME/w/b/web"
+    (cd "$HOME/w/b" && "$AP" here torg --only api >/dev/null 2>&1)
+    assert_equals "torg" "$(ap_in "$HOME/w/b/api/v1" here --name 2>&1)" || return
+    out=$(ap_in "$HOME/w/b/web" here --name 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    # Its own directory is not one of the paths named.
+    out=$(ap_in "$HOME/w/b" here 2>&1)
+    assert_contains "$out" "it covers only api, and this is none of them"
+}
+
+case_only_with_scope_here_is_exact() {
+    agpin_fixture
+    mkdir -p "$HOME/w/b/api/v1"
+    (cd "$HOME/w/b" && "$AP" here torg --only api --scope here >/dev/null 2>&1)
+    assert_equals "torg" "$(ap_in "$HOME/w/b/api" here --name 2>&1)" || return
+    out=$(ap_in "$HOME/w/b/api/v1" here --name 2>&1); status=$?
+    assert_status 1 "$status" "$out"
+}
+
+case_at_makes_a_copy_elsewhere_inert() {
+    agpin_fixture
+    (cd "$HOME/w/b" && "$AP" here torg --at >/dev/null 2>&1)
+    assert_equals "torg" "$(ap_in "$HOME/w/b" here --name 2>&1)" || return
+    mkdir -p "$HOME/w/c"
+    cp "$HOME/w/b/.agpin" "$HOME/w/c/.agpin"
+    out=$("$AP" trust "$HOME/w/c" 2>&1)
+    assert_contains "$out" "ignored all the same" || return
+    out=$(ap_in "$HOME/w/c" here 2>&1)
+    assert_contains "$out" "it says at $HOME/w/b"
+}
+
+case_a_symlinked_path_finds_the_same_file() {
+    agpin_fixture
+    ln -s "$HOME/w/a" "$HOME/link"
+    assert_equals "brygga" "$(ap_in "$HOME/link/x" here --name 2>&1)"
+}
+
+# ---------------------------------------------------------------------------
+# Trust
+# ---------------------------------------------------------------------------
+
+case_an_untrusted_file_is_not_used() {
+    agpin_fixture
+    printf 'torg\n' > "$HOME/w/b/.agpin"
+    out=$(ap_in "$HOME/w/b" here --name 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "is not trusted" || return
+    assert_contains "$out" "trust '$HOME/w/b'"
+}
+
+case_an_untrusted_file_does_not_let_a_parent_speak() {
+    # Falling through to the parent's file would pin to an account the
+    # nearer file did not name.
+    agpin_fixture
+    printf 'torg\n' > "$HOME/w/a/x/.agpin"
+    out=$(ap_in "$HOME/w/a/x/y" here --name 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_not_contains "$out" "brygga"
+}
+
+case_trust_makes_it_count() {
+    agpin_fixture
+    printf 'torg\n' > "$HOME/w/b/.agpin"
+    out=$(in_dir "$HOME/w/b" "$AP" trust 2>&1); status=$?
+    assert_status 0 "$status" "$out" || return
+    assert_contains "$out" "  | torg" || return
+    assert_equals "torg" "$(ap_in "$HOME/w/b" here --name 2>&1)"
+}
+
+case_trust_with_no_path_finds_the_nearest_file_above() {
+    agpin_fixture
+    printf 'torg\n' > "$HOME/w/b/.agpin"
+    mkdir -p "$HOME/w/b/deep"
+    in_dir "$HOME/w/b/deep" "$AP" trust >/dev/null 2>&1
+    assert_equals "torg" "$(ap_in "$HOME/w/b/deep" here --name 2>&1)"
+}
+
+case_any_edit_needs_trust_again() {
+    agpin_fixture
+    printf '# a comment\n' >> "$HOME/w/a/.agpin"
+    out=$(ap_in "$HOME/w/a" here --name 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "changed after it was trusted"
+}
+
+case_trust_twice_says_nothing_to_do() {
+    agpin_fixture
+    out=$("$AP" trust "$HOME/w/a" 2>&1)
+    assert_contains "$out" "Already trusted"
+}
+
+case_untrust_stops_it_counting() {
+    agpin_fixture
+    out=$("$AP" untrust "$HOME/w/a" 2>&1); status=$?
+    assert_status 0 "$status" "$out" || return
+    out=$(ap_in "$HOME/w/a" here --name 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "not trusted"
+}
+
+case_trust_refuses_a_file_with_another_name() {
+    agpin_fixture
+    printf 'torg\n' > "$HOME/w/b/notes"
+    out=$("$AP" trust "$HOME/w/b/notes" 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "files named .agpin"
+}
+
+case_the_trust_list_lives_outside_every_root() {
+    agpin_fixture
+    [ -f "$HOME/.config/agent-profiles/trusted-agpin" ] || { fail "no trust list beside the registry"; return; }
+    if grep -rq "w/a/.agpin" "$HOME/.claude-brygga" "$HOME/.claude-torg" 2>/dev/null; then
+        fail "a root mentions the file"
+    fi
+}
+
+case_the_trust_list_is_not_a_profile() {
+    agpin_fixture
+    out=$("$AP" list 2>&1)
+    assert_not_contains "$out" "trusted-agpin"
+}
+
+case_a_trusted_file_naming_a_missing_profile_says_so() {
+    agpin_fixture
+    printf 'ghost\n' > "$HOME/w/b/.agpin"
+    out=$("$AP" trust "$HOME/w/b" 2>&1)
+    assert_contains "$out" "no profile 'ghost' on this machine yet" || return
+    out=$(ap_in "$HOME/w/b" here --name 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "does not exist on this machine"
+}
+
+# ---------------------------------------------------------------------------
+# run, shell, env
+# ---------------------------------------------------------------------------
+
+case_run_with_no_name_uses_the_file() {
+    agpin_fixture
+    out=$(cd "$HOME/w/a/x" && env -u CLAUDE_CONFIG_DIR AGENT_PROFILE_DRY_RUN=1 "$AP" run 2>/dev/null)
+    assert_equals "CLAUDE_CONFIG_DIR=$HOME/.claude-brygga claude" "$out"
+}
+
+case_run_with_a_flag_first_uses_the_file() {
+    agpin_fixture
+    out=$(cd "$HOME/w/a" && env -u CLAUDE_CONFIG_DIR AGENT_PROFILE_DRY_RUN=1 "$AP" run -p "hello" 2>/dev/null)
+    assert_equals "CLAUDE_CONFIG_DIR=$HOME/.claude-brygga claude -p hello" "$out"
+}
+
+case_run_says_where_the_profile_came_from() {
+    agpin_fixture
+    out=$(cd "$HOME/w/a" && env -u CLAUDE_CONFIG_DIR AGENT_PROFILE_DRY_RUN=1 "$AP" run 2>&1 >/dev/null)
+    assert_contains "$out" "Using brygga, from $HOME/w/a/.agpin"
+}
+
+case_run_with_a_name_ignores_the_file() {
+    agpin_fixture
+    out=$(cd "$HOME/w/a" && AGENT_PROFILE_DRY_RUN=1 "$AP" run torg 2>/dev/null)
+    assert_equals "CLAUDE_CONFIG_DIR=$HOME/.claude-torg claude" "$out"
+}
+
+case_run_with_a_typo_is_still_no_such_profile() {
+    agpin_fixture
+    out=$(cd "$HOME/w/a" && AGENT_PROFILE_DRY_RUN=1 "$AP" run brgga 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "no such profile 'brgga'"
+}
+
+case_run_with_no_name_and_no_file_says_how() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/b" run 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "no .agpin covers this directory" || return
+    assert_contains "$out" "here <profile>"
+}
+
+case_run_refuses_when_the_pin_disagrees() {
+    agpin_fixture
+    out=$(cd "$HOME/w/a" && CLAUDE_CONFIG_DIR="$HOME/.claude-torg" AGENT_PROFILE_DRY_RUN=1 "$AP" run 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "pinned to torg" || return
+    assert_contains "$out" "run brygga"
+}
+
+case_run_passes_when_the_pin_agrees() {
+    agpin_fixture
+    out=$(cd "$HOME/w/a" && CLAUDE_CONFIG_DIR="$HOME/.claude-brygga" AGENT_PROFILE_DRY_RUN=1 "$AP" run 2>/dev/null)
+    assert_equals "CLAUDE_CONFIG_DIR=$HOME/.claude-brygga claude" "$out"
+}
+
+case_shell_with_no_name_uses_the_file() {
+    agpin_fixture
+    out=$(cd "$HOME/w/a" && env -u CLAUDE_CONFIG_DIR SHELL=/bin/zsh AGENT_PROFILE_DRY_RUN=1 "$AP" shell 2>/dev/null)
+    assert_equals "CLAUDE_CONFIG_DIR=$HOME/.claude-brygga /bin/zsh" "$out"
+}
+
+case_env_with_no_name_uses_the_file() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a/x" env 2>/dev/null)
+    assert_equals "export CLAUDE_CONFIG_DIR='$HOME/.claude-brygga'" "$out"
+}
+
+case_env_carries_the_profiles_options() {
+    agpin_fixture
+    "$AP" teams brygga on >/dev/null 2>&1
+    out=$(ap_in "$HOME/w/a" env 2>/dev/null)
+    assert_contains "$out" "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1"
+}
+
+# ---------------------------------------------------------------------------
+# which and the label
+# ---------------------------------------------------------------------------
+
+case_which_label_shows_the_files_profile_unpinned() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a/x" which --label 2>&1); status=$?
+    assert_status 0 "$status" "$out" || return
+    assert_equals "brygga" "$out"
+}
+
+case_which_label_still_fails_with_no_file() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/b" which --label 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_equals "" "$out"
+}
+
+case_which_label_ignores_an_untrusted_file() {
+    agpin_fixture
+    printf 'torg\n' > "$HOME/w/b/.agpin"
+    out=$(ap_in "$HOME/w/b" which --label 2>/dev/null); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_equals "" "$out"
+}
+
+case_which_label_pinned_is_the_pin() {
+    agpin_fixture
+    out=$(cd "$HOME/w/a" && CLAUDE_CONFIG_DIR="$HOME/.claude-torg" "$AP" which --label 2>&1)
+    assert_equals "torg" "$out"
+}
+
+case_which_unpinned_names_the_file() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a" which 2>&1)
+    assert_contains "$out" "Not pinned, but this directory uses brygga" || return
+    assert_contains "$out" "$HOME/w/a/.agpin"
+}
+
+case_which_pinned_reports_a_disagreement() {
+    agpin_fixture
+    out=$(cd "$HOME/w/a" && CLAUDE_CONFIG_DIR="$HOME/.claude-torg" "$AP" which 2>&1)
+    assert_contains "$out" "names brygga, so the guarded claude refuses here"
+}
+
+# ---------------------------------------------------------------------------
+# guard
+# ---------------------------------------------------------------------------
+
+case_guard_pins_from_the_file() {
+    agpin_fixture
+    out=$(with_guard_in "$HOME/w/a/x" 'claude --version')
+    assert_contains "$out" "Pinning to brygga, from the .agpin here." || return
+    assert_contains "$out" "agent ran: CCD=$HOME/.claude-brygga --version"
+}
+
+case_guard_still_refuses_without_a_file() {
+    agpin_fixture
+    out=$(with_guard_in "$HOME/w/b" 'claude --version')
+    assert_contains "$out" "Refusing to run claude unpinned" || return
+    assert_not_contains "$out" "agent ran"
+}
+
+case_guard_says_why_an_untrusted_file_is_not_used() {
+    agpin_fixture
+    printf 'torg\n' > "$HOME/w/b/.agpin"
+    out=$(with_guard_in "$HOME/w/b" 'claude --version')
+    assert_contains "$out" "is not trusted" || return
+    assert_contains "$out" "Refusing to run claude unpinned" || return
+    assert_not_contains "$out" "agent ran"
+}
+
+case_guard_leading_name_beats_the_file() {
+    agpin_fixture
+    out=$(with_guard_in "$HOME/w/a" 'claude torg')
+    assert_contains "$out" "agent ran: CCD=$HOME/.claude-torg"
+}
+
+case_guard_refuses_a_pin_the_file_disagrees_with() {
+    agpin_fixture
+    out=$(with_guard_in "$HOME/w/a" "export CLAUDE_CONFIG_DIR=$HOME/.claude-torg; claude --version")
+    assert_contains "$out" "Refusing to run claude: this shell is pinned to torg" || return
+    assert_not_contains "$out" "agent ran"
+}
+
+case_guard_passes_a_pin_the_file_agrees_with() {
+    agpin_fixture
+    out=$(with_guard_in "$HOME/w/a" "export CLAUDE_CONFIG_DIR=$HOME/.claude-brygga; claude --version")
+    assert_contains "$out" "agent ran: CCD=$HOME/.claude-brygga --version"
+}
+
+case_guard_override_still_runs_against_the_file() {
+    agpin_fixture
+    out=$(with_guard_in "$HOME/w/a" "export CLAUDE_CONFIG_DIR=$HOME/.claude-torg; command claude --version")
+    assert_contains "$out" "agent ran: CCD=$HOME/.claude-torg --version"
+}
+
+case_fish_guard_consults_the_file() {
+    # No fish to run it in, so the shape is pinned instead.
+    agpin_fixture
+    out=$("$AP" guard --shell fish 2>&1)
+    assert_contains "$out" 'set -l _agpin_here (' || return
+    assert_contains "$out" 'here --name)' || return
+    assert_contains "$out" 'here --check; or return 1'
+}
+
+# ---------------------------------------------------------------------------
+# autopin
+# ---------------------------------------------------------------------------
+
+# autopin_session <script>: bash with the autopin hook installed, starting
+# unpinned in $HOME. The script calls _agpin_autopin after each cd, as the
+# prompt would.
+autopin_session() {
+    (cd "$HOME" && env -u CLAUDE_CONFIG_DIR -u AGENT_PROFILE_AUTOPIN -u AGENT_PROFILE_AUTOPIN_VARS \
+        "${BASH:-/bin/bash}" -c "eval \"\$($AP autopin --shell bash)\"; $1" 2>&1)
+}
+
+case_autopin_pins_on_the_way_in() {
+    agpin_fixture
+    out=$(autopin_session "cd $HOME/w/a/x; _agpin_autopin; echo \"CCD=\$CLAUDE_CONFIG_DIR\"")
+    assert_contains "$out" "Pinned to brygga, from $HOME/w/a/.agpin" || return
+    assert_contains "$out" "CCD=$HOME/.claude-brygga"
+}
+
+case_autopin_unpins_on_the_way_out() {
+    agpin_fixture
+    out=$(autopin_session "cd $HOME/w/a; _agpin_autopin; cd $HOME/w/b; _agpin_autopin; echo \"CCD=\${CLAUDE_CONFIG_DIR:-unset} AUTO=\${AGENT_PROFILE_AUTOPIN:-unset}\"")
+    assert_contains "$out" "Unpinned: left the directories that pin brygga." || return
+    assert_contains "$out" "CCD=unset AUTO=unset"
+}
+
+case_autopin_switches_between_files() {
+    agpin_fixture
+    (cd "$HOME/w/b" && "$AP" here torg >/dev/null 2>&1)
+    out=$(autopin_session "cd $HOME/w/a; _agpin_autopin; cd $HOME/w/b; _agpin_autopin; echo \"CCD=\$CLAUDE_CONFIG_DIR\"")
+    assert_contains "$out" "Pinned to torg" || return
+    assert_contains "$out" "CCD=$HOME/.claude-torg"
+}
+
+case_autopin_takes_away_the_options_it_set() {
+    agpin_fixture
+    "$AP" teams brygga on >/dev/null 2>&1
+    out=$(autopin_session "cd $HOME/w/a; _agpin_autopin; echo \"T=\${CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS:-unset}\"; cd $HOME/w/b; _agpin_autopin; echo \"T=\${CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS:-unset}\"")
+    assert_contains "$out" "T=1" || return
+    assert_contains "$out" "T=unset"
+}
+
+case_autopin_never_removes_a_pin_it_did_not_make() {
+    agpin_fixture
+    out=$(autopin_session "eval \"\$($AP env torg)\"; cd $HOME/w/a; _agpin_autopin; cd $HOME/w/b; _agpin_autopin; echo \"CCD=\$CLAUDE_CONFIG_DIR\"")
+    assert_contains "$out" "The pin was not made here, so it is left alone" || return
+    assert_contains "$out" "CCD=$HOME/.claude-torg"
+}
+
+case_autopin_forgets_a_pin_changed_under_it() {
+    # Pinned by the hook, then re-pinned by hand: the hand pin is the user's
+    # and leaving the directory must not take it away.
+    agpin_fixture
+    out=$(autopin_session "cd $HOME/w/a; _agpin_autopin; eval \"\$($AP env torg)\"; cd $HOME/w/b; _agpin_autopin; echo \"CCD=\$CLAUDE_CONFIG_DIR\"")
+    assert_contains "$out" "CCD=$HOME/.claude-torg"
+}
+
+case_autopin_is_quiet_where_nothing_applies() {
+    agpin_fixture
+    out=$(autopin_session "cd $HOME/w/b; _agpin_autopin; echo done")
+    assert_equals "done" "$out"
+}
+
+case_autopin_says_why_an_untrusted_file_is_not_used() {
+    agpin_fixture
+    printf 'torg\n' > "$HOME/w/b/.agpin"
+    out=$(autopin_session "cd $HOME/w/b; _agpin_autopin; echo \"CCD=\${CLAUDE_CONFIG_DIR:-unset}\"")
+    assert_contains "$out" "is not trusted" || return
+    assert_contains "$out" "CCD=unset"
+}
+
+case_autopin_hook_installs_once() {
+    agpin_fixture
+    out=$(autopin_session "eval \"\$($AP autopin --shell bash)\"; echo \"PC=\$PROMPT_COMMAND\"")
+    assert_contains "$out" "PC=_agpin_autopin" || return
+    assert_not_contains "$out" "_agpin_autopin;_agpin_autopin"
+}
+
+case_autopin_hook_keeps_the_exit_status() {
+    # The bash hook runs from PROMPT_COMMAND, before a prompt that may show $?.
+    agpin_fixture
+    out=$(autopin_session "false; _agpin_autopin; echo \"rc=\$?\"")
+    assert_contains "$out" "rc=1"
+}
+
+case_autopin_step_quotes_for_fish() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a" autopin --step --shell fish 2>/dev/null)
+    assert_contains "$out" "set -gx CLAUDE_CONFIG_DIR '$HOME/.claude-brygga'" || return
+    assert_contains "$out" "set -gx AGENT_PROFILE_AUTOPIN 'brygga'"
+}
+
+case_autopin_hooks_have_their_shells_shape() {
+    agpin_fixture
+    assert_contains "$("$AP" autopin --shell zsh 2>&1)" "add-zsh-hook chpwd _agpin_autopin" || return
+    assert_contains "$("$AP" autopin --shell fish 2>&1)" "function _agpin_autopin --on-variable PWD"
+}
+
+case_shellrc_offers_autopin_commented_out() {
+    HOME=$(new_home); export HOME
+    out=$(SHELL=/bin/zsh "$AP" shellrc 2>&1)
+    assert_contains "$out" '# eval "$('
+    assert_contains "$out" 'autopin)"'
+}
+
+run_case "here writes the profile name"                       case_here_writes_the_profile_name
+run_case "here refuses an unknown profile"                    case_here_refuses_an_unknown_profile
+run_case "here refuses to overwrite without --force"          case_here_refuses_to_overwrite_without_force
+run_case "here writes every setting"                          case_here_writes_every_setting
+run_case "here rejects an --only path that climbs out"        case_here_rejects_an_only_path_that_climbs_out
+run_case "comments and blank lines are ignored"               case_comments_and_blank_lines_are_ignored
+run_case "an unknown setting makes the file unusable"         case_an_unknown_setting_makes_the_file_unusable
+run_case "the first line must be a name alone"                case_the_first_line_must_be_a_name_alone
+run_case "here --remove deletes and forgets"                  case_here_remove_deletes_and_forgets
+run_case "lookup finds the file in a parent"                  case_lookup_finds_the_file_in_a_parent
+run_case "lookup never looks into children"                   case_lookup_never_looks_into_children
+run_case "the nearest file wins"                              case_the_nearest_file_wins
+run_case "scope here covers its directory alone"              case_scope_here_covers_its_directory_alone
+run_case "only limits the file to subdirectories"             case_only_limits_the_file_to_subdirectories
+run_case "only with scope here is exact"                      case_only_with_scope_here_is_exact
+run_case "at makes a copy elsewhere inert"                    case_at_makes_a_copy_elsewhere_inert
+run_case "a symlinked path finds the same file"               case_a_symlinked_path_finds_the_same_file
+run_case "an untrusted file is not used"                      case_an_untrusted_file_is_not_used
+run_case "an untrusted file does not let a parent speak"      case_an_untrusted_file_does_not_let_a_parent_speak
+run_case "trust makes it count"                               case_trust_makes_it_count
+run_case "trust with no path finds the nearest file above"    case_trust_with_no_path_finds_the_nearest_file_above
+run_case "any edit needs trust again"                         case_any_edit_needs_trust_again
+run_case "trust twice says nothing to do"                     case_trust_twice_says_nothing_to_do
+run_case "untrust stops it counting"                          case_untrust_stops_it_counting
+run_case "trust refuses a file with another name"             case_trust_refuses_a_file_with_another_name
+run_case "the trust list lives outside every root"            case_the_trust_list_lives_outside_every_root
+run_case "the trust list is not a profile"                    case_the_trust_list_is_not_a_profile
+run_case "a trusted file naming a missing profile says so"    case_a_trusted_file_naming_a_missing_profile_says_so
+run_case "run with no name uses the file"                     case_run_with_no_name_uses_the_file
+run_case "run with a flag first uses the file"                case_run_with_a_flag_first_uses_the_file
+run_case "run says where the profile came from"               case_run_says_where_the_profile_came_from
+run_case "run with a name ignores the file"                   case_run_with_a_name_ignores_the_file
+run_case "run with a typo is still no such profile"           case_run_with_a_typo_is_still_no_such_profile
+run_case "run with no name and no file says how"              case_run_with_no_name_and_no_file_says_how
+run_case "run refuses when the pin disagrees"                 case_run_refuses_when_the_pin_disagrees
+run_case "run passes when the pin agrees"                     case_run_passes_when_the_pin_agrees
+run_case "shell with no name uses the file"                   case_shell_with_no_name_uses_the_file
+run_case "env with no name uses the file"                     case_env_with_no_name_uses_the_file
+run_case "env carries the profile's options"                  case_env_carries_the_profiles_options
+run_case "which --label shows the file's profile unpinned"    case_which_label_shows_the_files_profile_unpinned
+run_case "which --label still fails with no file"             case_which_label_still_fails_with_no_file
+run_case "which --label ignores an untrusted file"            case_which_label_ignores_an_untrusted_file
+run_case "which --label pinned is the pin"                    case_which_label_pinned_is_the_pin
+run_case "which unpinned names the file"                      case_which_unpinned_names_the_file
+run_case "which pinned reports a disagreement"                case_which_pinned_reports_a_disagreement
+run_case "guard pins from the file"                           case_guard_pins_from_the_file
+run_case "guard still refuses without a file"                 case_guard_still_refuses_without_a_file
+run_case "guard says why an untrusted file is not used"       case_guard_says_why_an_untrusted_file_is_not_used
+run_case "guard: a leading name beats the file"               case_guard_leading_name_beats_the_file
+run_case "guard refuses a pin the file disagrees with"        case_guard_refuses_a_pin_the_file_disagrees_with
+run_case "guard passes a pin the file agrees with"            case_guard_passes_a_pin_the_file_agrees_with
+run_case "guard override still runs against the file"         case_guard_override_still_runs_against_the_file
+run_case "fish guard consults the file"                       case_fish_guard_consults_the_file
+run_case "autopin pins on the way in"                         case_autopin_pins_on_the_way_in
+run_case "autopin unpins on the way out"                      case_autopin_unpins_on_the_way_out
+run_case "autopin switches between files"                     case_autopin_switches_between_files
+run_case "autopin takes away the options it set"              case_autopin_takes_away_the_options_it_set
+run_case "autopin never removes a pin it did not make"        case_autopin_never_removes_a_pin_it_did_not_make
+run_case "autopin forgets a pin changed under it"             case_autopin_forgets_a_pin_changed_under_it
+run_case "autopin is quiet where nothing applies"             case_autopin_is_quiet_where_nothing_applies
+run_case "autopin says why an untrusted file is not used"     case_autopin_says_why_an_untrusted_file_is_not_used
+run_case "autopin hook installs once"                         case_autopin_hook_installs_once
+run_case "autopin hook keeps the exit status"                 case_autopin_hook_keeps_the_exit_status
+run_case "autopin --step quotes for fish"                     case_autopin_step_quotes_for_fish
+run_case "autopin hooks have their shell's shape"             case_autopin_hooks_have_their_shells_shape
+run_case "shellrc offers autopin commented out"               case_shellrc_offers_autopin_commented_out

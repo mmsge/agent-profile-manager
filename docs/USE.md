@@ -1,7 +1,7 @@
 # Daily use
 
 Everything after setup: the commands, the guard, the picker, pinning a
-shell, completions and the output levels. Every output
+shell, a profile per directory, completions and the output levels. Every output
 shown is generated from a real run of the tool.
 
 ## The commands
@@ -27,6 +27,8 @@ agpin idea brygga ~/src/x   # the same for the JetBrains IDEs
 agpin shellrc             # the rc-file lines, in your own shell's dialect
 eval "$(agpin guard)"     # refuse to run the agent unpinned
 claude brygga             # with the guard on, this pins and runs
+agpin here brygga         # this directory and everything under it use brygga
+claude                    # with the guard on and a .agpin above, this pins and runs
 ```
 
 Adding a fourth account is one command and no edit to any file.
@@ -465,6 +467,163 @@ to say which shell you are in.
 What the guard cannot see, scripts, cron jobs, MCP servers that spawn the CLI
 and the `command claude` hatch itself, is listed in
 [What this does not protect against](LIMITS.md).
+
+## A profile per directory
+
+When every customer lives under its own directory, the directory can say which
+account the work belongs to. A file named `.agpin` names the profile for the
+directory it sits in and, by default, everything under it:
+
+<!-- BEGIN GENERATED: example here-write (tools/gen-doc-examples.sh) -->
+```sh
+cd ~/work/brygga
+agpin here brygga
+```
+
+```
+Wrote /Users/alex/work/brygga/.agpin: brygga for this directory and everything under it.
+Trusted on this machine. Edit it by hand and it needs agpin trust again.
+Next: claude, with the guard installed, or agpin run, pins to brygga here.
+```
+<!-- END GENERATED: example here-write -->
+
+From then on, anywhere under `~/work/brygga`, `claude` with the guard
+installed and `agpin run` with no name both pin to `brygga`, and the prompt
+label shows `brygga` even before the shell is pinned. `agpin shell` and
+`eval "$(agpin env)"` take the profile from the file the same way. A profile
+named on the command line always wins over the file.
+
+**The lookup walks up, never down.** From the current directory it checks
+each parent in turn, and the nearest file that covers the current directory
+wins. `agpin here` says which file that is, and which it passed over on the
+way:
+
+<!-- BEGIN GENERATED: example here-report (tools/gen-doc-examples.sh) -->
+```sh
+cd ~/work/brygga/api/src
+agpin here
+```
+
+```
+This directory uses brygga.
+  file     /Users/alex/work/brygga/.agpin
+  covers   its directory and everything under it
+  trusted  yes
+This shell is not pinned. claude, with the guard installed, and agpin run pin to brygga here.
+```
+<!-- END GENERATED: example here-report -->
+
+**The file** is the profile name on the first line that is not a comment, then
+up to three settings, one per line:
+
+<!-- illustrative: the contents of a file, not the output of a command -->
+```
+# ~/work/brygga/.agpin
+brygga
+scope here        # this directory alone; below, the default, adds everything under it
+only api          # only these subdirectories, relative to the file; may repeat
+only web
+at /Users/alex/work/brygga   # count only while the file sits exactly here
+```
+
+`agpin here brygga --scope here --only api --only web --at` writes the same
+thing. `only` and `scope` combine: with `scope here`, only the directories
+named; with `below`, those and everything under them. The file's own directory is
+not covered once `only` is set, because it is not one of the paths named. A
+file that does not cover the current directory is skipped, and the walk goes
+on to the parents, so a `scope here` file in a subdirectory does not hide the
+one above it from the directories beside it.
+
+`at` is for files that travel. A copy, a move or a clone of a repository that
+carries one is inert anywhere but the directory it names. Unknown settings,
+a misspelt `scope` included, make the file unusable rather than ignored, since
+a typo that quietly fell back to the default would widen its reach.
+
+**A file counts only once it is trusted.** A cloned repository can ship a
+`.agpin`. It can only name a profile that already exists on this machine, but
+that is enough to send one customer's work to another customer's account.
+`agpin here` trusts the file it writes. Anything else, and any edit at all, is
+ignored until `agpin trust` has shown it to you and recorded it:
+
+<!-- BEGIN GENERATED: example here-changed (tools/gen-doc-examples.sh) -->
+```sh
+cd ~/work/brygga
+agpin here
+```
+
+```
+/Users/alex/work/brygga/.agpin names brygga, but it changed after it was trusted, so it is not used.
+Read it, then trust it with: agpin trust '/Users/alex/work/brygga'
+```
+<!-- END GENERATED: example here-changed -->
+
+<!-- BEGIN GENERATED: example here-trust (tools/gen-doc-examples.sh) -->
+```sh
+agpin trust ~/work/brygga
+```
+
+```
+/Users/alex/work/brygga/.agpin:
+  | # Written by agpin here. Trusted on this machine only: edit it, and it
+  | # needs agpin trust again before it counts.
+  | brygga
+  | scope here
+
+Trusted: brygga for its directory only, not what is under it.
+Any edit to it, even one character, needs agpin trust again.
+```
+<!-- END GENERATED: example here-trust -->
+
+The trust list holds each file's path and the sha256 of its exact bytes, in
+`~/.config/agent-profiles/trusted-agpin`, beside the registry and outside every
+root. `agpin untrust` takes a file off it, and `agpin here --remove` deletes
+the file in the current directory and its entry together. An untrusted file
+stops the walk where it is: the parent's file does not get to speak instead,
+because the nearer file named somebody else.
+
+**A pin and a file that disagree are refused.** With the shell pinned to one
+profile in a directory whose file names another, one of the two is wrong, and
+the tool cannot know which:
+
+<!-- BEGIN GENERATED: example guard-agpin (tools/gen-doc-examples.sh) -->
+```sh
+eval "$(agpin guard)"
+eval "$(agpin env brygga)"
+cd ~/work/havnelab
+claude
+```
+
+```
+Refusing to run claude: this shell is pinned to brygga, and /Users/alex/work/havnelab/.agpin names havnelab.
+One of the two is wrong, and running would write to whichever it is.
+Use the directory's:  agpin run havnelab
+Or keep the pin:      command claude [args...]
+```
+<!-- END GENERATED: example guard-agpin -->
+
+`agpin run`, `shell` and `env` with no name refuse in the same place, and
+`agpin which` names the file that disagrees.
+
+**Pinning as you move** is one more line in the rc file, and it is optional:
+
+```sh
+eval "$(agpin autopin)"            # bash and zsh
+agpin autopin --shell fish | source  # fish
+```
+
+With it, `cd` into a directory a trusted file covers and the shell is pinned to
+that profile, with the profile's options such as agent teams; `cd` out and the
+pin is taken away again. It only ever removes a pin it made itself. A shell
+pinned by hand, with `env` or `shell`, is left exactly as it is, with a warning
+when a directory disagrees, and the guard then refuses there until they agree.
+`agpin shellrc` prints the line commented out beside the other three.
+
+**What it does not reach.** A `.agpin` is read by this tool, so it acts only
+through this tool: the guard, `run`, `shell`, `env`, `which` and `autopin`.
+`claude` without the guard, `command claude`, the desktop app, and an IDE
+started any way but `agpin code` or `agpin idea` with a profile named never
+look at it. Nothing is written inside a root for it either: the file names a
+profile, never a root, so it cannot become something two roots share.
 
 ## Completions
 
