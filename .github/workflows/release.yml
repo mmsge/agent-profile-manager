@@ -342,6 +342,7 @@ jobs:
           cp -R bin tools docs "$stage/"
           cp README.md "$stage/"
           if [ -f LICENSE ]; then cp LICENSE "$stage/"; fi
+          if [ -f CHANGELOG.md ]; then cp CHANGELOG.md "$stage/"; fi
           tar --sort=name --owner=0 --group=0 --numeric-owner \
               --mtime="@$(git log -1 --format=%ct)" \
               -czf "dist/$TARBALL" -C dist "agent-profile-$VERSION"
@@ -404,6 +405,7 @@ jobs:
           echo "Both bundles verify as $IDENTITY issued by $ISSUER."
 
       - name: Write the release notes
+        id: notes
         env:
           TAG: ${{ steps.v.outputs.tag }}
           TARBALL: ${{ steps.v.outputs.tarball }}
@@ -436,18 +438,38 @@ jobs:
           on the runner, against these files, before this release was created.
           NOTES
 
+          # The release pull request wrote this version's section of
+          # CHANGELOG.md from the pull requests' labels and titles. When it is
+          # there, it leads the notes and GitHub's own list is left out, so the
+          # page and the file say the same thing. A release cut by hand
+          # without a section falls back to GitHub's list, as before.
+          changes=$(tools/release-plan.sh notes CHANGELOG.md "${TAG#v}")
+          if [ -n "$changes" ]; then
+            {
+              printf '## What changed\n\n%s\n\n' "$changes"
+              cat dist/NOTES.md
+            } > dist/NOTES.with-changes.md
+            mv dist/NOTES.with-changes.md dist/NOTES.md
+            echo "generate=" >> "$GITHUB_OUTPUT"
+          else
+            echo "No CHANGELOG.md section for ${TAG#v}; GitHub's generated notes are used."
+            echo "generate=--generate-notes" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.v.outputs.tag }}
           TARBALL: ${{ steps.v.outputs.tarball }}
+          GENERATE: ${{ steps.notes.outputs.generate }}
         run: |
           set -eu
+          # shellcheck disable=SC2086  # GENERATE is empty or one flag
           gh release create "$TAG" \
             --verify-tag \
             --title "$TAG" \
             --notes-file dist/NOTES.md \
-            --generate-notes \
+            $GENERATE \
             "dist/$TARBALL" \
             "dist/$TARBALL.sigstore" \
             dist/SHA256SUMS \
