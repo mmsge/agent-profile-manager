@@ -133,8 +133,8 @@ Refusing, since one of the two is wrong. Name the profile to choose: agpin run h
 Fix: decide which is right. `agpin run <profile>` with the directory's
 profile runs that once; `eval "$(agpin env <profile>)"` re-pins the shell; or
 `command claude` keeps the pin you have. If the file is the wrong one, `agpin
-here <profile> --force` in its directory rewrites it.
-[A profile per directory](USE.md#a-profile-per-directory) has the rules.
+dir set profile <name>` fixes it.
+[When the shell and the folder disagree](DIRECTORIES.md#when-the-shell-and-the-folder-disagree) has the rules.
 
 ## "no profile named, and no .agpin covers this directory"
 
@@ -146,16 +146,16 @@ agpin run
 
 ```
 agpin: no profile named, and no .agpin covers this directory
-Name one: agpin run <profile>, or write one here: agpin here <profile>
+Name one: agpin run <profile>, or write one here: agpin dir create <profile>
 ```
 <!-- END GENERATED: example err-agpin-none -->
 
 Cause: `run`, `shell` or `env` was given no profile, or `run` a first argument
 that is a flag, and no `.agpin` in this directory or any parent covers it.
 
-Fix: name the profile, or write a file with `agpin here <profile>` in the
-directory that should use it. `agpin here` lists any file it passed over on
-the way up, and why it did not cover this directory.
+Fix: name the profile, or write a file in the
+folder that should use it: `agpin dir create <profile>`. `agpin dir` lists any
+file it passed over on the way up, and why it did not cover this directory.
 
 ## ".../.agpin names \<profile\>, but it is not trusted, so it is not used."
 
@@ -167,19 +167,21 @@ agpin run
 
 ```
 /Users/alex/src/cloned/.agpin names havnelab, but it is not trusted, so it is not used.
-Read it, then trust it with: agpin trust '/Users/alex/src/cloned'
+Read it, then trust it with: agpin dir trust '/Users/alex/src/cloned'
 agpin: no profile named, and the .agpin here cannot be used
 ```
 <!-- END GENERATED: example err-agpin-untrusted -->
 
 Cause: a `.agpin` covers this directory, but this machine has never trusted
-it. Files written by `agpin here` are trusted as they are written; one that
+it. Files written by `agpin dir create` or saved by `agpin dir edit` are
+trusted; one that
 arrived any other way, in a cloned repository for instance, is not. The same
 message says "it changed after it was trusted" when the file has been edited
-since: any change at all, a comment included, needs trusting again.
+since by hand: any change at all, a comment included, needs trusting again.
+`agpin dir set`, `add` and `remove` keep a trusted file trusted.
 
 Fix: read the file, and if it names the account this directory's work
-belongs to, `agpin trust <directory>`. If it does not, delete it or leave it:
+belongs to, `agpin dir trust <directory>`. If it does not, delete it or leave it:
 untrusted, it does nothing, and an untrusted file is never skipped in favour
 of a parent's.
 

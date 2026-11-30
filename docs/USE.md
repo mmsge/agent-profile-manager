@@ -27,8 +27,9 @@ agpin idea brygga ~/src/x   # the same for the JetBrains IDEs
 agpin shellrc             # the rc-file lines, in your own shell's dialect
 eval "$(agpin guard)"     # refuse to run the agent unpinned
 claude brygga             # with the guard on, this pins and runs
-agpin here brygga         # this directory and everything under it use brygga
+agpin dir create brygga   # this folder and everything under it use brygga
 claude                    # with the guard on and a .agpin above, this pins and runs
+agpin dir                 # which .agpin covers this folder, and why
 ```
 
 Adding a fourth account is one command and no edit to any file.
@@ -96,25 +97,34 @@ PINNED EXECUTION
                           before turning it on.
 
 DIRECTORIES
-  here                    Which .agpin covers this directory, and why. The
-                          lookup walks up through the parents, never down,
-                          and the nearest file that covers it wins.
-  here <name> [--no-subfolders] [--only-in PATH]... [--only-valid-here] [--force]
+  A .agpin file names the profile for its folder. The lookup walks up from
+  the current directory, never down, and the nearest file that covers it
+  wins. Full guide: docs/DIRECTORIES.md
+  dir [show] [--explain]  Which .agpin covers this directory, and why.
+  dir create <name> [--no-subfolders] [--only-in SUBFOLDER]... [--only-valid-here] [--force]
                           Write ./.agpin naming a profile, and trust it. It
                           covers this folder and all its subfolders unless
-                          --no-subfolders. --only-in limits it to subfolders,
-                          relative to here. --only-valid-here makes it count
-                          only where it is, so a copy elsewhere is ignored.
-                          The file is labelled lines anyone can read:
-                            profile: brygga
-                            include-subfolders: yes
-  here --name             Print the profile alone, for scripts.
-  here --remove           Delete ./.agpin and forget that it was trusted.
-  trust [path]            Trust a .agpin, exactly as it is now, after showing
-                          it. A file is ignored until trusted, and any edit
-                          makes it untrusted again. With no path, the nearest
-                          .agpin walking up.
-  untrust [path]          Stop trusting one.
+                          --no-subfolders. --only-in limits it to subfolders.
+                          --only-valid-here makes it count only where it is.
+  dir set <key> <value>   Change one key in the nearest .agpin: profile,
+                          include-subfolders (yes|no), only-valid-at (a path,
+                          or here). Comments are kept.
+  dir unset <key>         Drop include-subfolders, only-valid-at or every
+                          only-in.
+  dir add only-in <subfolder>
+  dir remove only-in <subfolder>
+                          Add or remove one subfolder.
+                          set, unset, add and remove keep a trusted file
+                          trusted, and leave an untrusted one untrusted.
+  dir edit                Open the nearest .agpin in $VISUAL or $EDITOR, or a
+                          template here when there is none. It is checked
+                          on save, never saved broken, and trusted.
+  dir trust [path]        Trust a .agpin exactly as it is now, after showing
+                          it. Until then it is ignored, and an edit by hand
+                          makes it untrusted again.
+  dir untrust [path]      Stop trusting one.
+  dir delete              Delete ./.agpin and forget that it was trusted.
+  dir name                Print the profile alone, for scripts.
   autopin [--shell bash|zsh|fish]
                           Print a hook that pins the shell as you cd: into a
                           directory a trusted .agpin covers, and out again.
@@ -472,172 +482,23 @@ and the `command claude` hatch itself, is listed in
 
 ## A profile per directory
 
-When every customer lives under its own directory, the directory can say which
-account the work belongs to. A file named `.agpin` names the profile for the
-directory it sits in and, by default, everything under it:
+When every customer has its own folder, a `.agpin` file in it can say which
+profile the work there belongs to:
 
-<!-- BEGIN GENERATED: example here-write (tools/gen-doc-examples.sh) -->
 ```sh
 cd ~/work/brygga
-agpin here brygga
+agpin dir create brygga    # writes and trusts ~/work/brygga/.agpin
+cd api/src
+claude                     # with the guard: pins to brygga
 ```
 
-```
-Wrote /Users/alex/work/brygga/.agpin: brygga for this folder and all its subfolders.
-Trusted on this machine. Edit it by hand and it needs agpin trust again.
-Next: claude, with the guard installed, or agpin run, pins to brygga here.
-```
-<!-- END GENERATED: example here-write -->
-
-From then on, anywhere under `~/work/brygga`, `claude` with the guard
-installed and `agpin run` with no name both pin to `brygga`, and the prompt
-label shows `brygga` even before the shell is pinned. `agpin shell` and
-`eval "$(agpin env)"` take the profile from the file the same way. A profile
-named on the command line always wins over the file.
-
-**The lookup walks up, never down.** From the current directory it checks
-each parent in turn, and the nearest file that covers the current directory
-wins. `agpin here` says which file that is, and which it passed over on the
-way:
-
-<!-- BEGIN GENERATED: example here-report (tools/gen-doc-examples.sh) -->
-```sh
-cd ~/work/brygga/api/src
-agpin here
-```
-
-```
-This directory uses brygga.
-  file     /Users/alex/work/brygga/.agpin
-  covers   its folder and all its subfolders
-  trusted  yes
-This shell is not pinned. claude, with the guard installed, and agpin run pin to brygga here.
-```
-<!-- END GENERATED: example here-report -->
-
-**The file** is labelled lines, one `key: value` per line, so anyone opening
-it can tell what it says without knowing the tool. Only `profile:` is
-required:
-
-<!-- illustrative: the contents of a file, not the output of a command -->
-```
-# Which agpin profile to use here
-profile: brygga
-include-subfolders: yes             # yes, the default: every folder below too; no: this folder alone
-only-in: api                        # only these subfolders, relative to the file; may repeat
-only-in: web
-only-valid-at: /Users/alex/work/brygga   # ignored anywhere but this folder
-```
-
-| Key | Value | Meaning |
-| --- | --- | --- |
-| `profile` | a profile name | The profile to use. Required, once. |
-| `include-subfolders` | `yes` or `no` | `yes`, the default, covers every folder below as well. `no` covers the one folder alone. |
-| `only-in` | a subfolder, relative to the file | Covers only these subfolders, and below them unless `include-subfolders: no`. May repeat. The file's own folder is then not covered. |
-| `only-valid-at` | an absolute path | The file counts only while it sits in exactly this folder. |
-
-`agpin here brygga --only-in api --only-in web --only-valid-here` writes the
-same file, and `--no-subfolders` writes `include-subfolders: no`. A `#`
-starts a comment at the start of a line or after a space, so a path with a
-`#` in it stays whole. A file that does not cover the current directory is
-skipped, and the walk goes on to the parents, so a file with
-`include-subfolders: no` in a subfolder does not hide the one above it from
-the folders beside it.
-
-`only-valid-at` is for files that travel. A copy, a move or a clone of a
-repository that carries one is inert anywhere but the folder it names.
-Unknown keys, a misspelt one included, make the file unusable rather than
-ignored, since a typo that quietly fell back to the default would widen its
-reach, and the message names the line.
-
-**A file counts only once it is trusted.** A cloned repository can ship a
-`.agpin`. It can only name a profile that already exists on this machine, but
-that is enough to send one customer's work to another customer's account.
-`agpin here` trusts the file it writes. Anything else, and any edit at all, is
-ignored until `agpin trust` has shown it to you and recorded it:
-
-<!-- BEGIN GENERATED: example here-changed (tools/gen-doc-examples.sh) -->
-```sh
-cd ~/work/brygga
-agpin here
-```
-
-```
-No .agpin covers this directory.
-
-Passed over on the way up, because they do not cover this directory:
-  /Users/alex/work/brygga/.agpin: it is only for api, and this is none of them
-```
-<!-- END GENERATED: example here-changed -->
-
-<!-- BEGIN GENERATED: example here-trust (tools/gen-doc-examples.sh) -->
-```sh
-agpin trust ~/work/brygga
-```
-
-```
-/Users/alex/work/brygga/.agpin:
-  | # Which agpin profile to use here. Written by agpin here, and trusted
-  | # on this machine only: edit it, and it needs agpin trust again.
-  | profile: brygga
-  | include-subfolders: yes
-  | only-in: api
-
-Trusted: brygga for api only, including its subfolders.
-Any edit to it, even one character, needs agpin trust again.
-```
-<!-- END GENERATED: example here-trust -->
-
-The trust list holds each file's path and the sha256 of its exact bytes, in
-`~/.config/agent-profiles/trusted-agpin`, beside the registry and outside every
-root. `agpin untrust` takes a file off it, and `agpin here --remove` deletes
-the file in the current directory and its entry together. An untrusted file
-stops the walk where it is: the parent's file does not get to speak instead,
-because the nearer file named somebody else.
-
-**A pin and a file that disagree are refused.** With the shell pinned to one
-profile in a directory whose file names another, one of the two is wrong, and
-the tool cannot know which:
-
-<!-- BEGIN GENERATED: example guard-agpin (tools/gen-doc-examples.sh) -->
-```sh
-eval "$(agpin guard)"
-eval "$(agpin env brygga)"
-cd ~/work/havnelab
-claude
-```
-
-```
-Refusing to run claude: this shell is pinned to brygga, and /Users/alex/work/havnelab/.agpin names havnelab.
-One of the two is wrong, and running would write to whichever it is.
-Use the directory's:  agpin run havnelab
-Or keep the pin:      command claude [args...]
-```
-<!-- END GENERATED: example guard-agpin -->
-
-`agpin run`, `shell` and `env` with no name refuse in the same place, and
-`agpin which` names the file that disagrees.
-
-**Pinning as you move** is one more line in the rc file, and it is optional:
-
-```sh
-eval "$(agpin autopin)"            # bash and zsh
-agpin autopin --shell fish | source  # fish
-```
-
-With it, `cd` into a directory a trusted file covers and the shell is pinned to
-that profile, with the profile's options such as agent teams; `cd` out and the
-pin is taken away again. It only ever removes a pin it made itself. A shell
-pinned by hand, with `env` or `shell`, is left exactly as it is, with a warning
-when a directory disagrees, and the guard then refuses there until they agree.
-`agpin shellrc` prints the line commented out beside the other three.
-
-**What it does not reach.** A `.agpin` is read by this tool, so it acts only
-through this tool: the guard, `run`, `shell`, `env`, `which` and `autopin`.
-`claude` without the guard, `command claude`, the desktop app, and an IDE
-started any way but `agpin code` or `agpin idea` with a profile named never
-look at it. Nothing is written inside a root for it either: the file names a
-profile, never a root, so it cannot become something two roots share.
+The file is plain `key: value` lines (`profile: brygga`,
+`include-subfolders: yes`), found by walking up from the current directory.
+It is used only once trusted, and a shell pinned to another profile is
+refused rather than guessed between. `agpin dir set`, `dir add` and `dir edit`
+change it, and an optional hook pins the shell as you `cd`.
+[A profile per folder](DIRECTORIES.md) is the full guide: the file, the
+lookup, every command, trust, and recipes.
 
 ## Completions
 

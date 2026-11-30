@@ -221,19 +221,21 @@ no arguments asks which profile and whether to open the terminal or the
 desktop app, which is worth doing instead of typing the full command every
 time; see [Just asking](docs/USE.md#just-asking).
 
-If each customer has its own directory, let the directory choose. `agpin here
-brygga` in `~/work/brygga` writes a `.agpin` there, and from then on `claude`
-with the guard and `agpin run` pin to `brygga` anywhere under it. Files are
-honoured only once trusted, a pin that disagrees with the directory is
-refused, and an optional hook pins the shell as you `cd`; see
-[A profile per directory](docs/USE.md#a-profile-per-directory).
+If each customer has its own folder, let the folder choose. `agpin dir
+create brygga` in `~/work/brygga` writes a `.agpin` there, plain
+`profile: brygga` lines anyone can read, and from then on `claude` with the
+guard and `agpin run` pin to `brygga` anywhere under it. Files are honoured
+only once trusted, a pin that disagrees with the folder is refused, and an
+optional hook pins the shell as you `cd`; see
+[A profile per folder](docs/DIRECTORIES.md).
 
 ## The guides
 
 | Guide | Who it is for |
 | --- | --- |
 | [Setting up a Mac](docs/SETUP.md) | A person setting up their own machine, or a Claude Code session doing it for them. Every step with its command, the output to expect, and how to check it worked. Both the clean machine and the one that has run unpinned for months. |
-| [Daily use](docs/USE.md) | Everyone, after setup. Every command, the guard, the picker, pinning a shell, a profile per directory, completions and output levels. |
+| [Daily use](docs/USE.md) | Everyone, after setup. Every command, the guard, the picker, pinning a shell, completions and output levels. |
+| [A profile per folder](docs/DIRECTORIES.md) | Anyone with a folder per customer. The `.agpin` file, how the right one is found, creating and editing it with `agpin dir`, trust, and recipes. |
 | [Install](docs/INSTALL.md) | Anyone deciding what to trust. The one-liner and what it verifies, Homebrew, the options, staying current, the development install, and where Windows, Linux and WSL stand. |
 | [The desktop and the IDEs](docs/DESKTOP.md) | Anyone who opens Claude anywhere but a terminal. Which launch paths carry a pin, which leak, and which rule catches each. |
 | [The audit](docs/AUDIT.md) | Anyone who has to prove the separation holds. The rules, what each one reads, the JSON document, `verify`, the leak test and the exit codes. |

@@ -15,7 +15,7 @@ agpin_fixture() {
     "$AP" new brygga >/dev/null 2>&1
     "$AP" new torg >/dev/null 2>&1
     mkdir -p "$HOME/w/a/x/y" "$HOME/w/b"
-    (cd "$HOME/w/a" && "$AP" here brygga >/dev/null 2>&1)
+    (cd "$HOME/w/a" && "$AP" dir create brygga >/dev/null 2>&1)
 }
 
 # in_dir <dir> <command...>: run from a directory without moving the suite.
@@ -51,7 +51,7 @@ include-subfolders: yes" "$(grep -v '^#' "$HOME/w/a/.agpin")"
 
 case_here_refuses_an_unknown_profile() {
     agpin_fixture
-    out=$(ap_in "$HOME/w/b" here nobody 2>&1); status=$?
+    out=$(ap_in "$HOME/w/b" dir create nobody 2>&1); status=$?
     assert_status 1 "$status" "$out" || return
     assert_contains "$out" "no such profile 'nobody'" || return
     [ ! -e "$HOME/w/b/.agpin" ] || fail "a file was written for an unknown profile"
@@ -59,17 +59,17 @@ case_here_refuses_an_unknown_profile() {
 
 case_here_refuses_to_overwrite_without_force() {
     agpin_fixture
-    out=$(ap_in "$HOME/w/a" here torg 2>&1); status=$?
+    out=$(ap_in "$HOME/w/a" dir create torg 2>&1); status=$?
     assert_status 1 "$status" "$out" || return
     assert_contains "$out" "already exists naming brygga" || return
     assert_contains "$out" "--force" || return
-    ap_in "$HOME/w/a" here torg --force >/dev/null 2>&1
-    assert_equals "torg" "$(ap_in "$HOME/w/a/x" here --name 2>&1)"
+    ap_in "$HOME/w/a" dir create torg --force >/dev/null 2>&1
+    assert_equals "torg" "$(ap_in "$HOME/w/a/x" dir name 2>&1)"
 }
 
 case_here_writes_every_setting() {
     agpin_fixture
-    ap_in "$HOME/w/b" here torg --no-subfolders --only-in api --only-in web/ --only-valid-here >/dev/null 2>&1
+    ap_in "$HOME/w/b" dir create torg --no-subfolders --only-in api --only-in web/ --only-valid-here >/dev/null 2>&1
     body=$(grep -v '^#' "$HOME/w/b/.agpin")
     assert_equals "profile: torg
 include-subfolders: no
@@ -81,7 +81,7 @@ only-valid-at: $HOME/w/b" "$body"
 case_here_rejects_an_only_path_that_climbs_out() {
     agpin_fixture
     for p in ../x /abs a/../../b ..; do
-        out=$(ap_in "$HOME/w/b" here torg --only-in "$p" 2>&1); status=$?
+        out=$(ap_in "$HOME/w/b" dir create torg --only-in "$p" 2>&1); status=$?
         assert_status 1 "$status" "--only-in $p: $out" || return
     done
 }
@@ -89,8 +89,8 @@ case_here_rejects_an_only_path_that_climbs_out() {
 case_comments_and_blank_lines_are_ignored() {
     agpin_fixture
     printf '\n# the client\n  profile:   brygga   # trailing comment\n\ninclude-subfolders: yes\n' > "$HOME/w/b/.agpin"
-    "$AP" trust "$HOME/w/b" >/dev/null 2>&1
-    assert_equals "brygga" "$(ap_in "$HOME/w/b" here --name 2>&1)"
+    "$AP" dir trust "$HOME/w/b" >/dev/null 2>&1
+    assert_equals "brygga" "$(ap_in "$HOME/w/b" dir name 2>&1)"
 }
 
 case_an_unknown_setting_makes_the_file_unusable() {
@@ -98,10 +98,10 @@ case_an_unknown_setting_makes_the_file_unusable() {
     # file's reach.
     agpin_fixture
     printf 'profile: brygga\ninclude-subfolder: no\n' > "$HOME/w/b/.agpin"
-    out=$(ap_in "$HOME/w/b" here 2>&1); status=$?
+    out=$(ap_in "$HOME/w/b" dir show 2>&1); status=$?
     assert_status 1 "$status" "$out" || return
     assert_contains "$out" "unknown key 'include-subfolder'" || return
-    out=$("$AP" trust "$HOME/w/b" 2>&1); status=$?
+    out=$("$AP" dir trust "$HOME/w/b" 2>&1); status=$?
     assert_status 1 "$status" "$out" || return
     assert_contains "$out" "was not trusted"
 }
@@ -109,21 +109,21 @@ case_an_unknown_setting_makes_the_file_unusable() {
 case_a_line_without_a_colon_is_refused() {
     agpin_fixture
     printf 'profile brygga\n' > "$HOME/w/b/.agpin"
-    out=$(ap_in "$HOME/w/b" here 2>&1)
+    out=$(ap_in "$HOME/w/b" dir show 2>&1)
     assert_contains "$out" "line 1: expected 'key: value', found 'profile brygga'"
 }
 
 case_a_file_without_a_profile_is_refused() {
     agpin_fixture
     printf 'include-subfolders: no\n' > "$HOME/w/b/.agpin"
-    out=$(ap_in "$HOME/w/b" here 2>&1)
+    out=$(ap_in "$HOME/w/b" dir show 2>&1)
     assert_contains "$out" "it has no 'profile:' line"
 }
 
 case_include_subfolders_takes_yes_or_no() {
     agpin_fixture
     printf 'profile: brygga\ninclude-subfolders: maybe\n' > "$HOME/w/b/.agpin"
-    out=$(ap_in "$HOME/w/b" here 2>&1)
+    out=$(ap_in "$HOME/w/b" dir show 2>&1)
     assert_contains "$out" "include-subfolders is yes or no, not 'maybe'"
 }
 
@@ -131,13 +131,13 @@ case_a_hash_inside_a_value_is_not_a_comment() {
     agpin_fixture
     mkdir -p "$HOME/w/c#1/sub"
     printf 'profile: torg\nonly-in: sub # the only one\nonly-valid-at: %s\n' "$HOME/w/c#1" > "$HOME/w/c#1/.agpin"
-    "$AP" trust "$HOME/w/c#1" >/dev/null 2>&1
-    assert_equals "torg" "$(ap_in "$HOME/w/c#1/sub" here --name 2>&1)"
+    "$AP" dir trust "$HOME/w/c#1" >/dev/null 2>&1
+    assert_equals "torg" "$(ap_in "$HOME/w/c#1/sub" dir name 2>&1)"
 }
 
 case_here_remove_deletes_and_forgets() {
     agpin_fixture
-    out=$(ap_in "$HOME/w/a" here --remove 2>&1); status=$?
+    out=$(ap_in "$HOME/w/a" dir delete 2>&1); status=$?
     assert_status 0 "$status" "$out" || return
     [ ! -e "$HOME/w/a/.agpin" ] || { fail "the file is still there"; return; }
     if grep -q "/w/a/.agpin" "$HOME/.config/agent-profiles/trusted-agpin" 2>/dev/null; then
@@ -151,30 +151,30 @@ case_here_remove_deletes_and_forgets() {
 
 case_lookup_finds_the_file_in_a_parent() {
     agpin_fixture
-    assert_equals "brygga" "$(ap_in "$HOME/w/a/x/y" here --name 2>&1)"
+    assert_equals "brygga" "$(ap_in "$HOME/w/a/x/y" dir name 2>&1)"
 }
 
 case_lookup_never_looks_into_children() {
     agpin_fixture
-    out=$(ap_in "$HOME/w" here --name 2>&1); status=$?
+    out=$(ap_in "$HOME/w" dir name 2>&1); status=$?
     assert_status 1 "$status" "$out" || return
     assert_equals "" "$out"
 }
 
 case_the_nearest_file_wins() {
     agpin_fixture
-    (cd "$HOME/w/a/x" && "$AP" here torg >/dev/null 2>&1)
-    assert_equals "torg" "$(ap_in "$HOME/w/a/x/y" here --name 2>&1)" || return
-    assert_equals "brygga" "$(ap_in "$HOME/w/a" here --name 2>&1)"
+    (cd "$HOME/w/a/x" && "$AP" dir create torg >/dev/null 2>&1)
+    assert_equals "torg" "$(ap_in "$HOME/w/a/x/y" dir name 2>&1)" || return
+    assert_equals "brygga" "$(ap_in "$HOME/w/a" dir name 2>&1)"
 }
 
 case_no_subfolders_covers_its_folder_alone() {
     agpin_fixture
-    (cd "$HOME/w/a/x" && "$AP" here torg --no-subfolders >/dev/null 2>&1)
-    assert_equals "torg" "$(ap_in "$HOME/w/a/x" here --name 2>&1)" || return
+    (cd "$HOME/w/a/x" && "$AP" dir create torg --no-subfolders >/dev/null 2>&1)
+    assert_equals "torg" "$(ap_in "$HOME/w/a/x" dir name 2>&1)" || return
     # Under it, the file is passed over and the parent's speaks instead.
-    assert_equals "brygga" "$(ap_in "$HOME/w/a/x/y" here --name 2>&1)" || return
-    out=$(ap_in "$HOME/w/a/x/y" here 2>&1)
+    assert_equals "brygga" "$(ap_in "$HOME/w/a/x/y" dir name 2>&1)" || return
+    out=$(ap_in "$HOME/w/a/x/y" dir show 2>&1)
     assert_contains "$out" "Passed over on the way up" || return
     assert_contains "$out" "it does not include subfolders, and this is one"
 }
@@ -182,40 +182,40 @@ case_no_subfolders_covers_its_folder_alone() {
 case_only_in_limits_the_file_to_subfolders() {
     agpin_fixture
     mkdir -p "$HOME/w/b/api/v1" "$HOME/w/b/web"
-    (cd "$HOME/w/b" && "$AP" here torg --only-in api >/dev/null 2>&1)
-    assert_equals "torg" "$(ap_in "$HOME/w/b/api/v1" here --name 2>&1)" || return
-    out=$(ap_in "$HOME/w/b/web" here --name 2>&1); status=$?
+    (cd "$HOME/w/b" && "$AP" dir create torg --only-in api >/dev/null 2>&1)
+    assert_equals "torg" "$(ap_in "$HOME/w/b/api/v1" dir name 2>&1)" || return
+    out=$(ap_in "$HOME/w/b/web" dir name 2>&1); status=$?
     assert_status 1 "$status" "$out" || return
     # Its own directory is not one of the paths named.
-    out=$(ap_in "$HOME/w/b" here 2>&1)
+    out=$(ap_in "$HOME/w/b" dir show 2>&1)
     assert_contains "$out" "it is only for api, and this is none of them"
 }
 
 case_only_in_without_subfolders_is_exact() {
     agpin_fixture
     mkdir -p "$HOME/w/b/api/v1"
-    (cd "$HOME/w/b" && "$AP" here torg --only-in api --no-subfolders >/dev/null 2>&1)
-    assert_equals "torg" "$(ap_in "$HOME/w/b/api" here --name 2>&1)" || return
-    out=$(ap_in "$HOME/w/b/api/v1" here --name 2>&1); status=$?
+    (cd "$HOME/w/b" && "$AP" dir create torg --only-in api --no-subfolders >/dev/null 2>&1)
+    assert_equals "torg" "$(ap_in "$HOME/w/b/api" dir name 2>&1)" || return
+    out=$(ap_in "$HOME/w/b/api/v1" dir name 2>&1); status=$?
     assert_status 1 "$status" "$out"
 }
 
 case_only_valid_at_makes_a_copy_elsewhere_inert() {
     agpin_fixture
-    (cd "$HOME/w/b" && "$AP" here torg --only-valid-here >/dev/null 2>&1)
-    assert_equals "torg" "$(ap_in "$HOME/w/b" here --name 2>&1)" || return
+    (cd "$HOME/w/b" && "$AP" dir create torg --only-valid-here >/dev/null 2>&1)
+    assert_equals "torg" "$(ap_in "$HOME/w/b" dir name 2>&1)" || return
     mkdir -p "$HOME/w/c"
     cp "$HOME/w/b/.agpin" "$HOME/w/c/.agpin"
-    out=$("$AP" trust "$HOME/w/c" 2>&1)
+    out=$("$AP" dir trust "$HOME/w/c" 2>&1)
     assert_contains "$out" "ignored all the same" || return
-    out=$(ap_in "$HOME/w/c" here 2>&1)
+    out=$(ap_in "$HOME/w/c" dir show 2>&1)
     assert_contains "$out" "it is only valid at $HOME/w/b"
 }
 
 case_a_symlinked_path_finds_the_same_file() {
     agpin_fixture
     ln -s "$HOME/w/a" "$HOME/link"
-    assert_equals "brygga" "$(ap_in "$HOME/link/x" here --name 2>&1)"
+    assert_equals "brygga" "$(ap_in "$HOME/link/x" dir name 2>&1)"
 }
 
 case_paths_are_shown_as_the_shell_names_them() {
@@ -235,10 +235,10 @@ case_paths_are_shown_as_the_shell_names_them() {
 case_an_untrusted_file_is_not_used() {
     agpin_fixture
     printf 'profile: torg\n' > "$HOME/w/b/.agpin"
-    out=$(ap_in "$HOME/w/b" here --name 2>&1); status=$?
+    out=$(ap_in "$HOME/w/b" dir name 2>&1); status=$?
     assert_status 1 "$status" "$out" || return
     assert_contains "$out" "is not trusted" || return
-    assert_contains "$out" "trust '$HOME/w/b'"
+    assert_contains "$out" "dir trust '$HOME/w/b'"
 }
 
 case_an_untrusted_file_does_not_let_a_parent_speak() {
@@ -246,7 +246,7 @@ case_an_untrusted_file_does_not_let_a_parent_speak() {
     # nearer file did not name.
     agpin_fixture
     printf 'profile: torg\n' > "$HOME/w/a/x/.agpin"
-    out=$(ap_in "$HOME/w/a/x/y" here --name 2>&1); status=$?
+    out=$(ap_in "$HOME/w/a/x/y" dir name 2>&1); status=$?
     assert_status 1 "$status" "$out" || return
     assert_not_contains "$out" "brygga"
 }
@@ -254,39 +254,39 @@ case_an_untrusted_file_does_not_let_a_parent_speak() {
 case_trust_makes_it_count() {
     agpin_fixture
     printf 'profile: torg\n' > "$HOME/w/b/.agpin"
-    out=$(in_dir "$HOME/w/b" "$AP" trust 2>&1); status=$?
+    out=$(in_dir "$HOME/w/b" "$AP" dir trust 2>&1); status=$?
     assert_status 0 "$status" "$out" || return
     assert_contains "$out" "  | profile: torg" || return
-    assert_equals "torg" "$(ap_in "$HOME/w/b" here --name 2>&1)"
+    assert_equals "torg" "$(ap_in "$HOME/w/b" dir name 2>&1)"
 }
 
 case_trust_with_no_path_finds_the_nearest_file_above() {
     agpin_fixture
     printf 'profile: torg\n' > "$HOME/w/b/.agpin"
     mkdir -p "$HOME/w/b/deep"
-    in_dir "$HOME/w/b/deep" "$AP" trust >/dev/null 2>&1
-    assert_equals "torg" "$(ap_in "$HOME/w/b/deep" here --name 2>&1)"
+    in_dir "$HOME/w/b/deep" "$AP" dir trust >/dev/null 2>&1
+    assert_equals "torg" "$(ap_in "$HOME/w/b/deep" dir name 2>&1)"
 }
 
 case_any_edit_needs_trust_again() {
     agpin_fixture
     printf '# a comment\n' >> "$HOME/w/a/.agpin"
-    out=$(ap_in "$HOME/w/a" here --name 2>&1); status=$?
+    out=$(ap_in "$HOME/w/a" dir name 2>&1); status=$?
     assert_status 1 "$status" "$out" || return
     assert_contains "$out" "changed after it was trusted"
 }
 
 case_trust_twice_says_nothing_to_do() {
     agpin_fixture
-    out=$("$AP" trust "$HOME/w/a" 2>&1)
+    out=$("$AP" dir trust "$HOME/w/a" 2>&1)
     assert_contains "$out" "Already trusted"
 }
 
 case_untrust_stops_it_counting() {
     agpin_fixture
-    out=$("$AP" untrust "$HOME/w/a" 2>&1); status=$?
+    out=$("$AP" dir untrust "$HOME/w/a" 2>&1); status=$?
     assert_status 0 "$status" "$out" || return
-    out=$(ap_in "$HOME/w/a" here --name 2>&1); status=$?
+    out=$(ap_in "$HOME/w/a" dir name 2>&1); status=$?
     assert_status 1 "$status" "$out" || return
     assert_contains "$out" "not trusted"
 }
@@ -294,7 +294,7 @@ case_untrust_stops_it_counting() {
 case_trust_refuses_a_file_with_another_name() {
     agpin_fixture
     printf 'profile: torg\n' > "$HOME/w/b/notes"
-    out=$("$AP" trust "$HOME/w/b/notes" 2>&1); status=$?
+    out=$("$AP" dir trust "$HOME/w/b/notes" 2>&1); status=$?
     assert_status 1 "$status" "$out" || return
     assert_contains "$out" "files named .agpin"
 }
@@ -316,9 +316,9 @@ case_the_trust_list_is_not_a_profile() {
 case_a_trusted_file_naming_a_missing_profile_says_so() {
     agpin_fixture
     printf 'profile: ghost\n' > "$HOME/w/b/.agpin"
-    out=$("$AP" trust "$HOME/w/b" 2>&1)
+    out=$("$AP" dir trust "$HOME/w/b" 2>&1)
     assert_contains "$out" "no profile 'ghost' on this machine yet" || return
-    out=$(ap_in "$HOME/w/b" here --name 2>&1); status=$?
+    out=$(ap_in "$HOME/w/b" dir name 2>&1); status=$?
     assert_status 1 "$status" "$out" || return
     assert_contains "$out" "does not exist on this machine"
 }
@@ -363,7 +363,7 @@ case_run_with_no_name_and_no_file_says_how() {
     out=$(ap_in "$HOME/w/b" run 2>&1); status=$?
     assert_status 1 "$status" "$out" || return
     assert_contains "$out" "no .agpin covers this directory" || return
-    assert_contains "$out" "here <profile>"
+    assert_contains "$out" "dir create <profile>"
 }
 
 case_run_refuses_when_the_pin_disagrees() {
@@ -501,8 +501,8 @@ case_fish_guard_consults_the_file() {
     agpin_fixture
     out=$("$AP" guard --shell fish 2>&1)
     assert_contains "$out" 'set -l _agpin_here (' || return
-    assert_contains "$out" 'here --name)' || return
-    assert_contains "$out" 'here --check; or return 1'
+    assert_contains "$out" 'dir name)' || return
+    assert_contains "$out" 'dir check; or return 1'
 }
 
 # ---------------------------------------------------------------------------
@@ -533,7 +533,7 @@ case_autopin_unpins_on_the_way_out() {
 
 case_autopin_switches_between_files() {
     agpin_fixture
-    (cd "$HOME/w/b" && "$AP" here torg >/dev/null 2>&1)
+    (cd "$HOME/w/b" && "$AP" dir create torg >/dev/null 2>&1)
     out=$(autopin_session "cd $HOME/w/a; _agpin_autopin; cd $HOME/w/b; _agpin_autopin; echo \"CCD=\$CLAUDE_CONFIG_DIR\"")
     assert_contains "$out" "Pinned to torg" || return
     assert_contains "$out" "CCD=$HOME/.claude-torg"
@@ -610,18 +610,249 @@ case_shellrc_offers_autopin_commented_out() {
     assert_contains "$out" 'autopin)"'
 }
 
-run_case "here writes the profile name"                       case_here_writes_the_profile_name
-run_case "here refuses an unknown profile"                    case_here_refuses_an_unknown_profile
-run_case "here refuses to overwrite without --force"          case_here_refuses_to_overwrite_without_force
-run_case "here writes every setting"                          case_here_writes_every_setting
-run_case "here rejects an --only-in path that climbs out"     case_here_rejects_an_only_path_that_climbs_out
+# ---------------------------------------------------------------------------
+# dir set, unset, add, remove, edit
+# ---------------------------------------------------------------------------
+
+# agpin_body <file>: the file without its comment lines.
+agpin_body() {
+    grep -v '^#' "$1"
+}
+
+case_dir_set_changes_a_key_from_a_subfolder() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a/x" dir set include-subfolders no 2>&1); status=$?
+    assert_status 0 "$status" "$out" || return
+    assert_contains "$out" "Changed $HOME/w/a/.agpin: include-subfolders: no." || return
+    assert_equals "profile: brygga
+include-subfolders: no" "$(agpin_body "$HOME/w/a/.agpin")"
+}
+
+case_dir_set_keeps_a_trusted_file_trusted() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a" dir set profile torg 2>&1)
+    assert_contains "$out" "Still trusted" || return
+    assert_equals "torg" "$(ap_in "$HOME/w/a/x" dir name 2>&1)"
+}
+
+case_dir_set_leaves_an_untrusted_file_untrusted() {
+    # Changing one line of a cloned file is not a review of the rest of it.
+    agpin_fixture
+    printf 'profile: torg\n' > "$HOME/w/b/.agpin"
+    out=$(ap_in "$HOME/w/b" dir set include-subfolders no 2>&1)
+    assert_contains "$out" "It was not trusted before, so it is still not" || return
+    out=$(ap_in "$HOME/w/b" dir name 2>&1); status=$?
+    assert_status 1 "$status" "$out"
+}
+
+case_dir_set_keeps_comments() {
+    agpin_fixture
+    printf '# the client\nprofile: brygga   # since May\n# keep this\n' > "$HOME/w/b/.agpin"
+    "$AP" dir trust "$HOME/w/b" >/dev/null 2>&1
+    ap_in "$HOME/w/b" dir set include-subfolders no >/dev/null 2>&1
+    out=$(cat "$HOME/w/b/.agpin")
+    assert_contains "$out" "# the client" || return
+    assert_contains "$out" "# keep this" || return
+    assert_contains "$out" "profile: brygga   # since May" || return
+    assert_contains "$out" "include-subfolders: no"
+}
+
+case_dir_set_refuses_what_would_break_the_file() {
+    agpin_fixture
+    before=$(cat "$HOME/w/a/.agpin")
+    for args in "profile ghost" "include-subfolders maybe" "only-valid-at relative/path" "colour blue"; do
+        # shellcheck disable=SC2086  # two words on purpose
+        out=$(ap_in "$HOME/w/a" dir set $args 2>&1); status=$?
+        assert_status 1 "$status" "dir set $args: $out" || return
+    done
+    assert_equals "$before" "$(cat "$HOME/w/a/.agpin")"
+}
+
+case_dir_set_only_in_points_at_add() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a" dir set only-in x 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "dir add only-in x"
+}
+
+case_dir_set_only_valid_at_here_is_the_files_folder() {
+    agpin_fixture
+    ap_in "$HOME/w/a/x/y" dir set only-valid-at here >/dev/null 2>&1
+    assert_contains "$(cat "$HOME/w/a/.agpin")" "only-valid-at: $HOME/w/a"
+}
+
+case_dir_set_says_when_nothing_changes() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a" dir set include-subfolders yes 2>&1)
+    assert_contains "$out" "already says that"
+}
+
+case_dir_set_with_no_file_says_how_to_start() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/b" dir set include-subfolders no 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "no .agpin here or in any parent directory"
+}
+
+case_dir_unset_drops_a_key() {
+    agpin_fixture
+    ap_in "$HOME/w/a" dir set only-valid-at here >/dev/null 2>&1
+    out=$(ap_in "$HOME/w/a" dir unset only-valid-at 2>&1); status=$?
+    assert_status 0 "$status" "$out" || return
+    assert_not_contains "$(cat "$HOME/w/a/.agpin")" "only-valid-at"
+}
+
+case_dir_unset_refuses_profile() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a" dir unset profile 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "profile is required"
+}
+
+case_dir_add_and_remove_only_in() {
+    agpin_fixture
+    mkdir -p "$HOME/w/a/api" "$HOME/w/a/web"
+    ap_in "$HOME/w/a" dir add only-in api >/dev/null 2>&1
+    ap_in "$HOME/w/a" dir add only-in web/ >/dev/null 2>&1
+    assert_equals "profile: brygga
+include-subfolders: yes
+only-in: api
+only-in: web" "$(agpin_body "$HOME/w/a/.agpin")" || return
+    ap_in "$HOME/w/a" dir remove only-in api >/dev/null 2>&1
+    assert_equals "profile: brygga
+include-subfolders: yes
+only-in: web" "$(agpin_body "$HOME/w/a/.agpin")" || return
+    assert_equals "brygga" "$(ap_in "$HOME/w/a/web" dir name 2>&1)"
+}
+
+case_dir_add_twice_says_nothing_to_do() {
+    agpin_fixture
+    mkdir -p "$HOME/w/a/api"
+    ap_in "$HOME/w/a" dir add only-in api >/dev/null 2>&1
+    out=$(ap_in "$HOME/w/a" dir add only-in api 2>&1)
+    assert_contains "$out" "already has only-in: api"
+}
+
+case_dir_remove_what_is_not_there_fails() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a" dir remove only-in api 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "has no only-in: api to remove"
+}
+
+case_dir_add_refuses_a_path_that_climbs_out() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a" dir add only-in ../b 2>&1); status=$?
+    assert_status 1 "$status" "$out"
+}
+
+# fake_editor <name> <shell commands on "$1">: an EDITOR for the suite.
+fake_editor() {
+    printf '#!/bin/sh\n%s\n' "$2" > "$HOME/$1"
+    chmod +x "$HOME/$1"
+    printf '%s\n' "$HOME/$1"
+}
+
+case_dir_edit_saves_and_trusts() {
+    agpin_fixture
+    printf 'profile: torg\n' > "$HOME/w/b/.agpin"
+    ed=$(fake_editor ed 'printf "include-subfolders: no\n" >> "$1"')
+    out=$(cd "$HOME/w/b" && EDITOR="$ed" "$AP" dir edit 2>&1); status=$?
+    assert_status 0 "$status" "$out" || return
+    assert_contains "$out" "Saved $HOME/w/b/.agpin and trusted it" || return
+    assert_equals "torg" "$(ap_in "$HOME/w/b" dir name 2>&1)"
+}
+
+case_dir_edit_prefers_visual() {
+    agpin_fixture
+    ed=$(fake_editor ed 'exit 0')
+    vis=$(fake_editor vis 'sed "s/^include-subfolders: yes/include-subfolders: no/" "$1" > "$1.x" && mv "$1.x" "$1"')
+    out=$(cd "$HOME/w/a" && EDITOR="$ed" VISUAL="$vis" "$AP" dir edit 2>&1)
+    assert_contains "$out" "with $vis" || return
+    assert_contains "$(cat "$HOME/w/a/.agpin")" "include-subfolders: no"
+}
+
+case_dir_edit_never_saves_a_broken_file() {
+    agpin_fixture
+    before=$(cat "$HOME/w/a/.agpin")
+    ed=$(fake_editor ed 'printf "colour: blue\n" >> "$1"')
+    out=$(cd "$HOME/w/a" && EDITOR="$ed" "$AP" dir edit </dev/null 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "unknown key 'colour'" || return
+    assert_contains "$out" "nothing was changed" || return
+    assert_equals "$before" "$(cat "$HOME/w/a/.agpin")"
+}
+
+case_dir_edit_refuses_an_unknown_profile() {
+    agpin_fixture
+    ed=$(fake_editor ed 'sed "s/^profile: .*/profile: ghost/" "$1" > "$1.x" && mv "$1.x" "$1"')
+    out=$(cd "$HOME/w/a" && EDITOR="$ed" "$AP" dir edit </dev/null 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "there is no profile 'ghost'"
+}
+
+case_dir_edit_offers_to_reopen_on_a_terminal() {
+    # The first save is broken, the second is fixed: answering y reopens it.
+    agpin_fixture
+    ed=$(fake_editor ed 'if grep -q "colour" "$1"; then grep -v colour "$1" > "$1.x"; mv "$1.x" "$1"; else printf "colour: blue\n" >> "$1"; fi')
+    out=$(cd "$HOME/w/a" && printf 'y\n' | EDITOR="$ed" AGENT_PROFILE_ASSUME_TTY=1 "$AP" dir edit 2>&1); status=$?
+    assert_status 0 "$status" "$out" || return
+    assert_contains "$out" "Edit again?" || return
+    assert_not_contains "$(cat "$HOME/w/a/.agpin")" "colour"
+}
+
+case_dir_edit_starts_a_template_where_there_is_none() {
+    agpin_fixture
+    ed=$(fake_editor ed 'sed "s/^profile: *$/profile: torg/" "$1" > "$1.x" && mv "$1.x" "$1"')
+    out=$(cd "$HOME/w/b" && EDITOR="$ed" "$AP" dir edit 2>&1); status=$?
+    assert_status 0 "$status" "$out" || return
+    assert_contains "$out" "Created $HOME/w/b/.agpin and trusted it" || return
+    assert_contains "$(cat "$HOME/w/b/.agpin")" "Profiles on this machine: brygga torg" || return
+    assert_equals "torg" "$(ap_in "$HOME/w/b" dir name 2>&1)"
+}
+
+case_dir_edit_of_an_untouched_template_writes_nothing() {
+    agpin_fixture
+    ed=$(fake_editor ed 'exit 0')
+    out=$(cd "$HOME/w/b" && EDITOR="$ed" "$AP" dir edit </dev/null 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "profile has no value" || return
+    [ ! -e "$HOME/w/b/.agpin" ] || fail "a file was written"
+}
+
+case_dir_edit_with_no_changes_says_so() {
+    agpin_fixture
+    ed=$(fake_editor ed 'exit 0')
+    out=$(cd "$HOME/w/a" && EDITOR="$ed" "$AP" dir edit 2>&1)
+    assert_contains "$out" "No changes to $HOME/w/a/.agpin"
+}
+
+case_dir_with_an_unknown_subcommand_lists_them() {
+    agpin_fixture
+    out=$("$AP" dir frobnicate 2>&1); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "create <profile>"
+}
+
+case_bare_dir_shows_what_applies() {
+    agpin_fixture
+    out=$(ap_in "$HOME/w/a/x" dir 2>&1)
+    assert_contains "$out" "This directory uses brygga"
+}
+
+
+run_case "dir create writes the profile name"                       case_here_writes_the_profile_name
+run_case "dir create refuses an unknown profile"                    case_here_refuses_an_unknown_profile
+run_case "dir create refuses to overwrite without --force"          case_here_refuses_to_overwrite_without_force
+run_case "dir create writes every setting"                          case_here_writes_every_setting
+run_case "dir create rejects an --only-in path that climbs out"     case_here_rejects_an_only_path_that_climbs_out
 run_case "comments and blank lines are ignored"               case_comments_and_blank_lines_are_ignored
 run_case "an unknown setting makes the file unusable"         case_an_unknown_setting_makes_the_file_unusable
 run_case "a line without a colon is refused"                  case_a_line_without_a_colon_is_refused
 run_case "a file without a profile is refused"                case_a_file_without_a_profile_is_refused
 run_case "include-subfolders takes yes or no"                 case_include_subfolders_takes_yes_or_no
 run_case "a # inside a value is not a comment"                case_a_hash_inside_a_value_is_not_a_comment
-run_case "here --remove deletes and forgets"                  case_here_remove_deletes_and_forgets
+run_case "dir delete deletes and forgets"                  case_here_remove_deletes_and_forgets
 run_case "lookup finds the file in a parent"                  case_lookup_finds_the_file_in_a_parent
 run_case "lookup never looks into children"                   case_lookup_never_looks_into_children
 run_case "the nearest file wins"                              case_the_nearest_file_wins
@@ -680,3 +911,28 @@ run_case "autopin hook keeps the exit status"                 case_autopin_hook_
 run_case "autopin --step quotes for fish"                     case_autopin_step_quotes_for_fish
 run_case "autopin hooks have their shell's shape"             case_autopin_hooks_have_their_shells_shape
 run_case "shellrc offers autopin commented out"               case_shellrc_offers_autopin_commented_out
+run_case "dir set changes a key from a subfolder"             case_dir_set_changes_a_key_from_a_subfolder
+run_case "dir set keeps a trusted file trusted"               case_dir_set_keeps_a_trusted_file_trusted
+run_case "dir set leaves an untrusted file untrusted"         case_dir_set_leaves_an_untrusted_file_untrusted
+run_case "dir set keeps comments"                             case_dir_set_keeps_comments
+run_case "dir set refuses what would break the file"          case_dir_set_refuses_what_would_break_the_file
+run_case "dir set only-in points at add"                      case_dir_set_only_in_points_at_add
+run_case "dir set only-valid-at here is the file's folder"    case_dir_set_only_valid_at_here_is_the_files_folder
+run_case "dir set says when nothing changes"                  case_dir_set_says_when_nothing_changes
+run_case "dir set with no file says how to start"             case_dir_set_with_no_file_says_how_to_start
+run_case "dir unset drops a key"                              case_dir_unset_drops_a_key
+run_case "dir unset refuses profile"                          case_dir_unset_refuses_profile
+run_case "dir add and remove only-in"                         case_dir_add_and_remove_only_in
+run_case "dir add twice says nothing to do"                   case_dir_add_twice_says_nothing_to_do
+run_case "dir remove of what is not there fails"              case_dir_remove_what_is_not_there_fails
+run_case "dir add refuses a path that climbs out"             case_dir_add_refuses_a_path_that_climbs_out
+run_case "dir edit saves and trusts"                          case_dir_edit_saves_and_trusts
+run_case "dir edit prefers VISUAL"                            case_dir_edit_prefers_visual
+run_case "dir edit never saves a broken file"                 case_dir_edit_never_saves_a_broken_file
+run_case "dir edit refuses an unknown profile"                case_dir_edit_refuses_an_unknown_profile
+run_case "dir edit offers to reopen on a terminal"            case_dir_edit_offers_to_reopen_on_a_terminal
+run_case "dir edit starts a template where there is none"     case_dir_edit_starts_a_template_where_there_is_none
+run_case "dir edit of an untouched template writes nothing"   case_dir_edit_of_an_untouched_template_writes_nothing
+run_case "dir edit with no changes says so"                   case_dir_edit_with_no_changes_says_so
+run_case "dir with an unknown subcommand lists them"          case_dir_with_an_unknown_subcommand_lists_them
+run_case "bare dir shows what applies"                        case_bare_dir_shows_what_applies

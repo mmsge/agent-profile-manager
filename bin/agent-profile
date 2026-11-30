@@ -2715,7 +2715,7 @@ dir_problem() {
                 printf '%s names %s, but it is not trusted, so it is not used.\n' \
                     "$_dr_file" "$_dr_name" >&2
             fi
-            printf 'Read it, then trust it with: %s trust %s\n' "$SELF" "$(shell_quote "$(dirname "$_dr_file")")" >&2
+            printf 'Read it, then trust it with: %s dir trust %s\n' "$SELF" "$(shell_quote "$(dirname "$_dr_file")")" >&2
             ;;
         unknown)
             printf "%s names profile '%s', which does not exist on this machine (try: %s list).\n" \
@@ -2748,7 +2748,7 @@ dir_pick_profile() {
         ok) ;;
         none)
             die "no profile named, and no $DIRFILE_NAME covers this directory
-Name one: $SELF $1 <profile>, or write one here: $SELF here <profile>"
+Name one: $SELF $1 <profile>, or write one here: $SELF dir create <profile>"
             ;;
         *)
             dir_problem
@@ -2765,35 +2765,116 @@ Refusing, since one of the two is wrong. Name the profile to choose: $SELF $1 $_
 }
 
 # ---------------------------------------------------------------------------
-# here
+# dir
 #
-#   here                      what applies in this directory, and why
-#   here --name               the profile alone, for scripts and the guard;
-#                             exits 1 with nothing usable, saying why on
-#                             stderr unless there is simply no file
-#   here --check              exits 1, saying why, when the shell is pinned to
-#                             one profile and a trusted file here names
-#                             another; the guard calls this before every run
-#   here <profile> [options]  write ./.agpin and trust it
-#   here --remove             delete ./.agpin and forget its trust
+# Everything about .agpin files, under one noun:
+#
+#   dir [show]                     which file covers this directory, and why
+#   dir create <profile> [opts]    write ./.agpin and trust it
+#   dir set <key> <value>          change one key in the nearest file
+#   dir unset <key>                drop one key from it
+#   dir add only-in <subfolder>    add a subfolder to it
+#   dir remove only-in <subfolder> take one away
+#   dir edit                       open it in $VISUAL or $EDITOR, check it on
+#                                  save, and trust it
+#   dir trust [path]               trust a file exactly as it is now
+#   dir untrust [path]             stop trusting one
+#   dir delete                     delete ./.agpin and forget its trust
+#   dir name                       the profile alone, for scripts and the
+#                                  guard; exits 1 with nothing usable, saying
+#                                  why on stderr unless there is no file
+#   dir check                      exits 1, saying why, when the shell is
+#                                  pinned to one profile and a trusted file
+#                                  here names another; the guard runs this
+#                                  before every pinned run
 # ---------------------------------------------------------------------------
 
-cmd_here() {
-    _hr_mode="report"
+DIR_USAGE="Try: $SELF dir [show | create <profile> | set <key> <value> | unset <key> | add only-in <subfolder> | remove only-in <subfolder> | edit | trust | untrust | delete | name]"
+
+cmd_dir() {
+    _cd_sub="${1:-show}"
+    [ $# -eq 0 ] || shift
+    case "$_cd_sub" in
+        show)    dir_show "$@" ;;
+        --explain) AGENT_PROFILE_EXPLAIN=1; dir_show "$@" ;;
+        create)  dir_create "$@" ;;
+        set)     dir_set "$@" ;;
+        unset)   dir_unset "$@" ;;
+        add)     dir_add_remove add "$@" ;;
+        remove)  dir_add_remove remove "$@" ;;
+        edit)    dir_edit "$@" ;;
+        trust)   cmd_trust "$@" ;;
+        untrust) cmd_untrust "$@" ;;
+        delete)  dir_delete "$@" ;;
+        name)    dir_name "$@" ;;
+        check)   dir_check "$@" ;;
+        *)       die "dir: unknown subcommand '$_cd_sub'
+$DIR_USAGE" ;;
+    esac
+}
+
+dir_show() {
+    for _ds_arg in "$@"; do
+        case "$_ds_arg" in
+            --explain) AGENT_PROFILE_EXPLAIN=1 ;;
+            *) die "dir show: unexpected argument '$_ds_arg'
+$DIR_USAGE" ;;
+        esac
+    done
+    here_report
+}
+
+dir_name() {
+    [ $# -eq 0 ] || die "dir name takes no arguments"
+    dir_resolve
+    if [ "$_dr_state" = "ok" ]; then
+        printf '%s\n' "$_dr_name"
+        return "$EX_OK"
+    fi
+    dir_problem
+    return "$EX_ERR"
+}
+
+dir_check() {
+    [ $# -eq 0 ] || die "dir check takes no arguments"
+    dir_resolve
+    [ "$_dr_state" = "ok" ] || return "$EX_OK"
+    _dck_pinned=$(pinned_root_of "$_dr_name")
+    if [ -n "$_dck_pinned" ] && [ "$_dck_pinned" != "$(profile_root "$_dr_name")" ]; then
+        _dck_agent=$(profile_agent "$_dr_name")
+        printf 'Refusing to run %s: this shell is pinned to %s, and %s names %s.\n' \
+            "$(agent_def "$_dck_agent" binary)" \
+            "$(label_for_root "$_dck_agent" "$_dck_pinned")" "$_dr_file" "$_dr_name" >&2
+        printf 'One of the two is wrong, and running would write to whichever it is.\n' >&2
+        printf 'Use the directory'"'"'s:  %s run %s\n' "$SELF" "$_dr_name" >&2
+        printf 'Or keep the pin:      command %s [args...]\n' "$(agent_def "$_dck_agent" binary)" >&2
+        return "$EX_ERR"
+    fi
+    return "$EX_OK"
+}
+
+dir_delete() {
+    [ $# -eq 0 ] || die "dir delete takes no arguments; it deletes the $DIRFILE_NAME in this directory"
+    _dd_file=$(logical_pwd)
+    _dd_file="${_dd_file%/}/$DIRFILE_NAME"
+    [ -f "$_dd_file" ] || die "there is no $DIRFILE_NAME in this directory to delete"
+    rm -f "$_dd_file" || die "could not delete $_dd_file"
+    trust_forget "$_dd_file"
+    printf 'Deleted %s, and forgot that it was trusted.\n' "$_dd_file"
+    return "$EX_OK"
+}
+
+dir_create() {
     _hr_name=""
     _hr_scope=""
     _hr_only=""
     _hr_at=""
     _hr_force=""
-    _hr_usage="Try: $SELF here [<profile> [--no-subfolders] [--only-in PATH]... [--only-valid-here] [--force]] | --name | --remove"
+    _hr_usage="Try: $SELF dir create <profile> [--no-subfolders] [--only-in SUBFOLDER]... [--only-valid-here] [--force]"
 
     while [ $# -gt 0 ]; do
         case "$1" in
-            --name)    _hr_mode="name" ;;
-            --check)   _hr_mode="check" ;;
-            --remove)  _hr_mode="remove" ;;
-            --explain) AGENT_PROFILE_EXPLAIN=1 ;;
-            --force)   _hr_force=1 ;;
+            --force)           _hr_force=1 ;;
             --only-valid-here) _hr_at=1 ;;
             --no-subfolders)   _hr_scope="here" ;;
             --only-in)
@@ -2803,69 +2884,22 @@ cmd_here() {
                 _hr_only="$_hr_only$_hr_p
 "
                 ;;
-            -*) die "here: unknown option '$1'
+            -*) die "dir create: unknown option '$1'
 $_hr_usage" ;;
             *)
-                [ -z "$_hr_name" ] || die "here takes one profile, not '$1' as well
+                [ -z "$_hr_name" ] || die "dir create takes one profile, not '$1' as well
 $_hr_usage"
                 _hr_name="$1"
                 ;;
         esac
         shift
     done
-
-    if [ -n "$_hr_name" ]; then
-        [ "$_hr_mode" = "report" ] || die "a profile name cannot go with --$_hr_mode
+    [ -n "$_hr_name" ] || die "dir create needs a profile
 $_hr_usage"
-        here_write
-        return $?
-    fi
-    if [ -n "$_hr_scope$_hr_only$_hr_at$_hr_force" ]; then
-        die "--no-subfolders, --only-in, --only-valid-here and --force are for writing a file, and need a profile
-$_hr_usage"
-    fi
-
-    case "$_hr_mode" in
-        name)
-            dir_resolve
-            if [ "$_dr_state" = "ok" ]; then
-                printf '%s\n' "$_dr_name"
-                return "$EX_OK"
-            fi
-            dir_problem
-            return "$EX_ERR"
-            ;;
-        check)
-            dir_resolve
-            [ "$_dr_state" = "ok" ] || return "$EX_OK"
-            _hr_pinned=$(pinned_root_of "$_dr_name")
-            if [ -n "$_hr_pinned" ] && [ "$_hr_pinned" != "$(profile_root "$_dr_name")" ]; then
-                _hr_agent=$(profile_agent "$_dr_name")
-                printf 'Refusing to run %s: this shell is pinned to %s, and %s names %s.\n' \
-                    "$(agent_def "$_hr_agent" binary)" \
-                    "$(label_for_root "$_hr_agent" "$_hr_pinned")" "$_dr_file" "$_dr_name" >&2
-                printf 'One of the two is wrong, and running would write to whichever it is.\n' >&2
-                printf 'Use the directory'"'"'s:  %s run %s\n' "$SELF" "$_dr_name" >&2
-                printf 'Or keep the pin:      command %s [args...]\n' "$(agent_def "$_hr_agent" binary)" >&2
-                return "$EX_ERR"
-            fi
-            return "$EX_OK"
-            ;;
-        remove)
-            _hr_file=$(logical_pwd)
-            _hr_file="${_hr_file%/}/$DIRFILE_NAME"
-            [ -f "$_hr_file" ] || die "there is no $DIRFILE_NAME in this directory to remove"
-            rm -f "$_hr_file" || die "could not remove $_hr_file"
-            trust_forget "$_hr_file"
-            printf 'Removed %s, and forgot that it was trusted.\n' "$_hr_file"
-            return "$EX_OK"
-            ;;
-    esac
-
-    here_report
+    here_write
 }
 
-# here_write: the writing form of `here`, from cmd_here's options.
+# here_write: write ./.agpin from dir_create's options.
 here_write() {
     require_profile "$_hr_name"
     _hw_dir=$(logical_pwd) || die "cannot resolve the current directory"
@@ -2875,12 +2909,12 @@ here_write() {
         _hw_had=""
         dirfile_parse "$_hw_file" 2>/dev/null && _hw_had=" naming $_dp_name"
         die "$_hw_file already exists$_hw_had
-Replace it with: $SELF here $_hr_name --force"
+Replace it with: $SELF dir create $_hr_name --force, or change it with $SELF dir set or $SELF dir edit"
     fi
 
     {
-        printf '# Which %s profile to use here. Written by %s here, and trusted\n' "$SELF" "$SELF"
-        printf '# on this machine only: edit it, and it needs %s trust again.\n' "$SELF"
+        printf '# Which %s profile to use here. Written by %s dir create, and trusted\n' "$SELF" "$SELF"
+        printf '# on this machine only. Change it with %s dir set or %s dir edit.\n' "$SELF" "$SELF"
         printf 'profile: %s\n' "$_hr_name"
         if [ "$_hr_scope" = "here" ]; then
             printf 'include-subfolders: no\n'
@@ -2896,7 +2930,7 @@ Replace it with: $SELF here $_hr_name --force"
 
     dirfile_parse "$_hw_file" || die "internal: wrote a file that does not parse: $_dp_error"
     printf 'Wrote %s: %s for %s.\n' "$_hw_file" "$_hr_name" "$(dirfile_reach "$_hw_dir")"
-    printf 'Trusted on this machine. Edit it by hand and it needs %s trust again.\n' "$SELF"
+    printf 'Trusted on this machine. Change it with %s dir set or %s dir edit.\n' "$SELF" "$SELF"
     [ -z "$_hr_at" ] || printf 'It is only valid where it is: moved or copied anywhere else, it is ignored.\n'
     printf 'Next: claude, with the guard installed, or %s run, pins to %s here.\n' "$SELF" "$_hr_name"
     return "$EX_OK"
@@ -2916,7 +2950,7 @@ dirfile_reach() {
             printf '%s only, including %s subfolders' "$_drc_list" "$_drc_their"
         fi
     elif [ "$_dp_scope" = "here" ]; then
-        printf 'this folder only, without its subfolders'
+        printf 'this folder only, not its subfolders'
     else
         printf 'this folder and all its subfolders'
     fi
@@ -2968,9 +3002,10 @@ here_report() {
         printf '\n'
         printf 'The lookup walks up from here through the parent directories, never into\n'
         printf 'children, and the nearest %s that covers this directory wins. A file is\n' "$DIRFILE_NAME"
-        printf 'used only once it is trusted: %s here trusts what it writes, and any other\n' "$SELF"
-        printf 'file, or any edit, needs %s trust. The trust list is %s,\n' "$SELF" "$AGENT_PROFILE_TRUST_FILE"
-        printf 'outside every root. A file is labelled lines, one key: value per line:\n'
+        printf 'used only once it is trusted: %s dir create and dir edit trust what they\n' "$SELF"
+        printf 'write, and any other file, or an edit by hand, needs %s dir trust. The\n' "$SELF"
+        printf 'trust list is %s, outside every root.\n' "$AGENT_PROFILE_TRUST_FILE"
+        printf 'A file is labelled lines, one key: value per line:\n'
         printf '  profile: <name>            required: the profile to use\n'
         printf '  include-subfolders: yes|no  yes, the default, covers every subfolder too\n'
         printf '  only-in: <subfolder>       only these subfolders, relative to the file\n'
@@ -3025,11 +3060,11 @@ cmd_trust() {
     _ct_path=""
     for _ct_arg in "$@"; do
         case "$_ct_arg" in
-            -*) die "trust: unknown option '$_ct_arg' (try: $SELF trust [path])" ;;
-            *)  [ -z "$_ct_path" ] || die "trust takes one path"; _ct_path="$_ct_arg" ;;
+            -*) die "dir trust: unknown option '$_ct_arg' (try: $SELF dir trust [path])" ;;
+            *)  [ -z "$_ct_path" ] || die "dir trust takes one path"; _ct_path="$_ct_arg" ;;
         esac
     done
-    dirfile_target trust "$_ct_path"
+    dirfile_target "dir trust" "$_ct_path"
 
     if ! dirfile_parse "$_dt_file"; then
         die "$_dt_file cannot be used, so it was not trusted: $_dp_error"
@@ -3051,7 +3086,7 @@ cmd_trust() {
     if ! profile_exists "$_dp_name"; then
         printf "There is no profile '%s' on this machine yet, so it does nothing until there is.\n" "$_dp_name"
     fi
-    printf 'Any edit to it, even one character, needs %s trust again.\n' "$SELF"
+    printf 'An edit by hand, even one character, needs %s dir trust again.\n' "$SELF"
     return "$EX_OK"
 }
 
@@ -3059,18 +3094,291 @@ cmd_untrust() {
     _cu_path=""
     for _cu_arg in "$@"; do
         case "$_cu_arg" in
-            -*) die "untrust: unknown option '$_cu_arg' (try: $SELF untrust [path])" ;;
-            *)  [ -z "$_cu_path" ] || die "untrust takes one path"; _cu_path="$_cu_arg" ;;
+            -*) die "dir untrust: unknown option '$_cu_arg' (try: $SELF dir untrust [path])" ;;
+            *)  [ -z "$_cu_path" ] || die "dir untrust takes one path"; _cu_path="$_cu_arg" ;;
         esac
     done
-    dirfile_target untrust "$_cu_path"
+    dirfile_target "dir untrust" "$_cu_path"
 
     if [ "$(dirfile_trust_state "$_dt_file")" = "untrusted" ]; then
         printf '%s was not trusted. Nothing to do.\n' "$_dt_file"
         return "$EX_OK"
     fi
     trust_forget "$_dt_file"
-    printf 'No longer trusted: %s. It is ignored until %s trust is run on it again.\n' "$_dt_file" "$SELF"
+    printf 'No longer trusted: %s. It is ignored until %s dir trust is run on it again.\n' "$_dt_file" "$SELF"
+    return "$EX_OK"
+}
+
+# ---------------------------------------------------------------------------
+# dir set, unset, add, remove: change one key in the nearest .agpin
+#
+# Each acts on the nearest file walking up from here, the one `dir trust`
+# would pick, and edits it line by line so the reader's comments survive. The
+# result is parsed before it replaces anything: an edit that would leave the
+# file unusable is refused and the file is left as it was.
+#
+# A file that was trusted before the change is trusted after it, since the
+# reader made the change and it is the only thing that changed. A file that
+# was not trusted stays untrusted: changing one line of a cloned file is not
+# a review of the rest of it, so that still needs `dir trust`.
+# ---------------------------------------------------------------------------
+
+# dirfile_rewrite <file> <out> <mode> <key> [value]: the file with one edit
+# made, written to <out>. mode is set (replace every line for the key with
+# one, or append it), unset (drop every line for the key), add (append one)
+# or remove (drop the line whose value is this one). Exits 3 when remove
+# finds no such line. Values travel through the environment, never through
+# awk -v, which would read backslashes in them as escapes.
+dirfile_rewrite() {
+    DRW_MODE="$3" DRW_KEY="$4" DRW_VAL="${5:-}" awk '
+        function keyof(l,   k) {
+            if (l ~ /^[ \t]*#/ || index(l, ":") == 0) return ""
+            k = substr(l, 1, index(l, ":") - 1)
+            gsub(/^[ \t]+|[ \t]+$/, "", k)
+            return k
+        }
+        function valof(l,   v) {
+            v = substr(l, index(l, ":") + 1)
+            sub(/[ \t]#.*$/, "", v)
+            gsub(/^[ \t]+|[ \t]+$/, "", v)
+            sub(/\/$/, "", v)
+            return v
+        }
+        BEGIN { mode = ENVIRON["DRW_MODE"]; key = ENVIRON["DRW_KEY"]; val = ENVIRON["DRW_VAL"] }
+        {
+            k = keyof($0)
+            if (k == key && mode == "set")   { if (!done) print key ": " val; done = 1; next }
+            if (k == key && mode == "unset") { done = 1; next }
+            if (k == key && mode == "remove" && !done && valof($0) == val) { done = 1; next }
+            print
+        }
+        END {
+            if (mode == "set" && !done) print key ": " val
+            if (mode == "add") print key ": " val
+            if (mode == "remove" && !done) exit 3
+        }
+    ' "$1" > "$2"
+}
+
+# dirfile_commit <file> <new> <what>: replace <file> with <new> once <new>
+# parses, keeping its trust as described above, and say what changed.
+dirfile_commit() {
+    _dcm_file="$1"
+    _dcm_new="$2"
+    if ! dirfile_parse "$_dcm_new"; then
+        rm -f "$_dcm_new"
+        die "that would leave $_dcm_file unusable, so it was not changed: $_dp_error"
+    fi
+    if cmp -s "$_dcm_file" "$_dcm_new"; then
+        rm -f "$_dcm_new"
+        printf '%s already says that. Nothing to do.\n' "$_dcm_file"
+        return "$EX_OK"
+    fi
+    _dcm_trust=$(dirfile_trust_state "$_dcm_file")
+    cat "$_dcm_new" > "$_dcm_file" || die "could not write $_dcm_file"
+    rm -f "$_dcm_new"
+    printf 'Changed %s: %s.\n' "$_dcm_file" "$3"
+    printf 'It now says: %s for %s.\n' "$_dp_name" \
+        "$(dirfile_reach "$(dirname "$_dcm_file")" | sed 's/^this folder/its folder/')"
+    if [ "$_dcm_trust" = "trusted" ]; then
+        trust_record "$_dcm_file"
+        printf 'Still trusted, since this was the only change.\n'
+    else
+        printf 'It was not trusted before, so it is still not: read it, then %s dir trust %s\n' \
+            "$SELF" "$(shell_quote "$(dirname "$_dcm_file")")"
+    fi
+    return "$EX_OK"
+}
+
+dir_set() {
+    [ $# -eq 2 ] || die "usage: $SELF dir set <key> <value>
+Keys: profile, include-subfolders, only-valid-at. only-in can repeat, so it has add and remove."
+    _dst_key="$1"
+    _dst_val="$2"
+    dirfile_target "dir set" ""
+    case "$_dst_key" in
+        profile)
+            require_profile "$_dst_val"
+            ;;
+        include-subfolders)
+            case "$_dst_val" in
+                yes|no) ;;
+                *) die "include-subfolders is yes or no, not '$_dst_val'" ;;
+            esac
+            ;;
+        only-valid-at)
+            case "$_dst_val" in
+                here) _dst_val=$(dirname "$_dt_file") ;;
+                /*) _dst_val=${_dst_val%/}; [ -n "$_dst_val" ] || _dst_val="/" ;;
+                *) die "only-valid-at takes an absolute path, or here for the folder the file is in, not '$_dst_val'" ;;
+            esac
+            ;;
+        only-in)
+            die "only-in can name several subfolders, so it is changed with add and remove:
+  $SELF dir add only-in $_dst_val
+  $SELF dir remove only-in <subfolder>"
+            ;;
+        *)
+            die "unknown key '$_dst_key' (known: profile, include-subfolders, only-valid-at, only-in)"
+            ;;
+    esac
+    dirfile_rewrite "$_dt_file" "$_dt_file.new" set "$_dst_key" "$_dst_val"
+    dirfile_commit "$_dt_file" "$_dt_file.new" "$_dst_key: $_dst_val"
+}
+
+dir_unset() {
+    [ $# -eq 1 ] || die "usage: $SELF dir unset <key>
+Keys: include-subfolders, only-in (every one), only-valid-at."
+    dirfile_target "dir unset" ""
+    case "$1" in
+        include-subfolders|only-in|only-valid-at) ;;
+        profile) die "profile is required, so it cannot be unset. Change it with: $SELF dir set profile <name>" ;;
+        *) die "unknown key '$1' (known: include-subfolders, only-in, only-valid-at)" ;;
+    esac
+    dirfile_parse "$_dt_file" 2>/dev/null || true
+    dirfile_rewrite "$_dt_file" "$_dt_file.new" unset "$1"
+    case "$1" in
+        include-subfolders) _dun_what="include-subfolders removed, so it is yes, the default" ;;
+        only-in)            _dun_what="every only-in removed" ;;
+        *)                  _dun_what="$1 removed" ;;
+    esac
+    dirfile_commit "$_dt_file" "$_dt_file.new" "$_dun_what"
+}
+
+# dir_add_remove <add|remove> only-in <subfolder>
+dir_add_remove() {
+    _dar_mode="$1"; shift
+    [ $# -eq 2 ] && [ "$1" = "only-in" ] || die "usage: $SELF dir $_dar_mode only-in <subfolder>
+only-in is the one key that can repeat; set and unset change the others."
+    _dar_p=${2%/}
+    dirfile_rel_ok "$_dar_p" || die "only-in takes a subfolder relative to the file, inside its folder, not '$2'"
+    dirfile_target "dir $_dar_mode" ""
+    dirfile_parse "$_dt_file" 2>/dev/null || true
+    _dar_has=""
+    if printf '%s' "$_dp_only" | grep -qxF -- "$_dar_p"; then
+        _dar_has=1
+    fi
+    if [ "$_dar_mode" = "add" ]; then
+        if [ -n "$_dar_has" ]; then
+            printf '%s already has only-in: %s. Nothing to do.\n' "$_dt_file" "$_dar_p"
+            return "$EX_OK"
+        fi
+        [ -d "$(dirname "$_dt_file")/$_dar_p" ] || \
+            warn "there is no folder $(dirname "$_dt_file")/$_dar_p yet; it is added all the same"
+        dirfile_rewrite "$_dt_file" "$_dt_file.new" add only-in "$_dar_p"
+        dirfile_commit "$_dt_file" "$_dt_file.new" "only-in: $_dar_p added"
+    else
+        if ! dirfile_rewrite "$_dt_file" "$_dt_file.new" remove only-in "$_dar_p"; then
+            rm -f "$_dt_file.new"
+            die "$_dt_file has no only-in: $_dar_p to remove"
+        fi
+        dirfile_commit "$_dt_file" "$_dt_file.new" "only-in: $_dar_p removed"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# dir edit
+#
+# The nearest .agpin in the reader's own editor, or a commented template in
+# this folder when there is none above. The editor works on a copy, and the
+# copy replaces the file only once it parses and names a profile that exists:
+# saving a broken file is never possible, the way visudo will not install a
+# broken sudoers. On a terminal a failed check offers to reopen the copy with
+# the mistake still in it; anywhere else it stops and changes nothing.
+#
+# Saving trusts the file. Unlike set, the reader has just had all of it in
+# front of them, which is the review trust stands for.
+# ---------------------------------------------------------------------------
+
+dir_template() {
+    cat <<TEMPLATE
+# Which $SELF profile to use here. One "key: value" per line; # starts a comment.
+# Only profile is required. The others narrow where the file applies:
+#
+#   include-subfolders: yes|no     yes, the default, covers every folder below too
+#   only-in: <subfolder>           only these subfolders, relative to this file; may repeat
+#   only-valid-at: <absolute path> ignored anywhere but that folder
+#
+# Profiles on this machine: $(profile_names | tr '\n' ' ' | sed 's/ $//')
+profile: 
+include-subfolders: yes
+TEMPLATE
+}
+
+dir_edit() {
+    [ $# -eq 0 ] || die "dir edit takes no arguments; it edits the nearest $DIRFILE_NAME, or starts one here"
+    _de_file=""
+    _de_dir=$(logical_pwd)
+    while :; do
+        if [ -f "${_de_dir%/}/$DIRFILE_NAME" ]; then
+            _de_file="${_de_dir%/}/$DIRFILE_NAME"
+            break
+        fi
+        [ "$_de_dir" != "/" ] || break
+        _de_dir=${_de_dir%/*}
+        [ -n "$_de_dir" ] || _de_dir="/"
+    done
+
+    _de_tmp=$(mktemp "${TMPDIR:-/tmp}/agpin-edit.XXXXXX") || die "could not make a temporary file"
+    if [ -n "$_de_file" ]; then
+        cat "$_de_file" > "$_de_tmp"
+        _de_was=$(dirfile_trust_state "$_de_file")
+    else
+        _de_file=$(logical_pwd)
+        _de_file="${_de_file%/}/$DIRFILE_NAME"
+        dir_template > "$_de_tmp"
+        _de_was="new"
+    fi
+
+    _de_editor=${VISUAL:-${EDITOR:-vi}}
+    printf 'Editing %s with %s\n' "$_de_file" "$_de_editor" >&2
+    while :; do
+        # The editor setting may carry arguments, such as "code --wait", so
+        # it is run by a shell rather than as one word.
+        sh -c "$_de_editor \"\$1\"" sh "$_de_tmp" || {
+            rm -f "$_de_tmp"
+            die "the editor exited with an error, so nothing was changed"
+        }
+        _de_err=""
+        if ! dirfile_parse "$_de_tmp"; then
+            _de_err=$_dp_error
+        elif ! profile_exists "$_dp_name"; then
+            _de_err="there is no profile '$_dp_name' on this machine (profiles: $(profile_names | tr '\n' ' ' | sed 's/ $//'))"
+        fi
+        [ -n "$_de_err" ] || break
+
+        printf '%s\n' "That is not a usable $DIRFILE_NAME: $_de_err" >&2
+        if is_tty; then
+            printf 'Edit again? [Y/n] ' >&2
+            IFS= read -r _de_again || _de_again="n"
+            case "$_de_again" in
+                ''|y|Y|yes) continue ;;
+            esac
+        fi
+        rm -f "$_de_tmp"
+        die "nothing was changed"
+    done
+
+    if [ "$_de_was" != "new" ] && cmp -s "$_de_file" "$_de_tmp"; then
+        rm -f "$_de_tmp"
+        if [ "$_de_was" = "trusted" ]; then
+            printf 'No changes to %s.\n' "$_de_file"
+        else
+            printf 'No changes to %s. It is still not trusted; if it is right, %s dir trust\n' "$_de_file" "$SELF"
+        fi
+        return "$EX_OK"
+    fi
+
+    cat "$_de_tmp" > "$_de_file" || { rm -f "$_de_tmp"; die "could not write $_de_file"; }
+    rm -f "$_de_tmp"
+    trust_record "$_de_file"
+    if [ "$_de_was" = "new" ]; then
+        printf 'Created %s and trusted it: %s for %s.\n' "$_de_file" "$_dp_name" \
+            "$(dirfile_reach "$(dirname "$_de_file")" | sed 's/^this folder/its folder/')"
+    else
+        printf 'Saved %s and trusted it: %s for %s.\n' "$_de_file" "$_dp_name" \
+            "$(dirfile_reach "$(dirname "$_de_file")" | sed 's/^this folder/its folder/')"
+    fi
     return "$EX_OK"
 }
 
@@ -5604,11 +5912,11 @@ $_gp_bin() {
             $_gp_self run "\$@"
             return \$?
         fi
-        # Next, a trusted .agpin covering this directory. here --name prints
+        # Next, a trusted .agpin covering this directory. dir name prints
         # nothing and fails when there is none, and says why on stderr when
         # there is one it cannot use, which then precedes the refusal below.
         local _agpin_here
-        if _agpin_here=\$($_gp_self here --name); then
+        if _agpin_here=\$($_gp_self dir name); then
             printf '%s\\n' "Pinning to \$_agpin_here, from the $DIRFILE_NAME here." >&2
             $_gp_self run "\$_agpin_here" "\$@"
             return \$?
@@ -5627,7 +5935,7 @@ $_gp_bin() {
         return 1
     fi
     # Pinned. Refuse when a trusted $DIRFILE_NAME here names another profile.
-    $_gp_self here --check || return 1
+    $_gp_self dir check || return 1
     command $_gp_bin "\$@"
 }
 GUARD
@@ -5652,7 +5960,7 @@ function $_gf_bin
             $_gf_self run \$argv
             return \$status
         end
-        set -l _agpin_here ($_gf_self here --name)
+        set -l _agpin_here ($_gf_self dir name)
         if test \$status -eq 0
             echo "Pinning to \$_agpin_here, from the $DIRFILE_NAME here." >&2
             $_gf_self run \$_agpin_here \$argv
@@ -5671,7 +5979,7 @@ function $_gf_bin
         echo "Override:         command $_gf_bin \$argv" >&2
         return 1
     end
-    $_gf_self here --check; or return 1
+    $_gf_self dir check; or return 1
     command $_gf_bin \$argv
 end
 GUARDFISH
@@ -5833,7 +6141,7 @@ _@SELF@_complete() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cmds="new list ls remove run shell env path which teams here trust untrust autopin guard shellrc desktop code idea app doctor verify explain completion version help"
+    cmds="new list ls remove run shell env path which teams dir autopin guard shellrc desktop code idea app doctor verify explain completion version help"
 
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$cmds $(__@SELF@_profiles)" -- "$cur") )
@@ -5872,14 +6180,46 @@ _@SELF@_complete() {
         which)
             COMPREPLY=( $(compgen -W "--label --explain" -- "$cur") )
             ;;
-        here)
-            case "$prev" in
-                --only-in) COMPREPLY=( $(compgen -d -- "$cur") ); return 0 ;;
+        dir)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                COMPREPLY=( $(compgen -W "show create set unset add remove edit trust untrust delete name" -- "$cur") )
+                return 0
+            fi
+            case "${COMP_WORDS[2]}" in
+                create)
+                    case "$prev" in
+                        --only-in) COMPREPLY=( $(compgen -d -- "$cur") ); return 0 ;;
+                    esac
+                    COMPREPLY=( $(compgen -W "$(__@SELF@_profiles) --no-subfolders --only-in --only-valid-here --force" -- "$cur") )
+                    ;;
+                set)
+                    if [ "$COMP_CWORD" -eq 3 ]; then
+                        COMPREPLY=( $(compgen -W "profile include-subfolders only-valid-at" -- "$cur") )
+                    else
+                        case "$prev" in
+                            profile)            COMPREPLY=( $(compgen -W "$(__@SELF@_profiles)" -- "$cur") ) ;;
+                            include-subfolders) COMPREPLY=( $(compgen -W "yes no" -- "$cur") ) ;;
+                            only-valid-at)      COMPREPLY=( $(compgen -W "here" -- "$cur") $(compgen -d -- "$cur") ) ;;
+                        esac
+                    fi
+                    ;;
+                unset)
+                    COMPREPLY=( $(compgen -W "include-subfolders only-in only-valid-at" -- "$cur") )
+                    ;;
+                add|remove)
+                    if [ "$COMP_CWORD" -eq 3 ]; then
+                        COMPREPLY=( $(compgen -W "only-in" -- "$cur") )
+                    else
+                        COMPREPLY=( $(compgen -d -- "$cur") )
+                    fi
+                    ;;
+                show)
+                    COMPREPLY=( $(compgen -W "--explain" -- "$cur") )
+                    ;;
+                trust|untrust)
+                    COMPREPLY=( $(compgen -d -- "$cur") )
+                    ;;
             esac
-            COMPREPLY=( $(compgen -W "$(__@SELF@_profiles) --no-subfolders --only-in --only-valid-here --force --name --remove --explain" -- "$cur") )
-            ;;
-        trust|untrust)
-            COMPREPLY=( $(compgen -d -- "$cur") )
             ;;
         autopin)
             case "$prev" in
@@ -5941,9 +6281,7 @@ _@SELF@() {
         'path:print the config root of a profile'
         'which:which profile this shell is pinned to'
         'teams:turn agent teams on or off for a profile'
-        'here:the .agpin for this directory, or write one'
-        'trust:trust a .agpin as it is now'
-        'untrust:stop trusting a .agpin'
+        'dir:the .agpin file for this directory'
         'autopin:print the hook that pins the shell as you cd'
         'guard:print the unpinned-run guard'
         'shellrc:print the rc-file block for one shell'
@@ -6005,19 +6343,59 @@ _@SELF@() {
             _arguments '--label[print the bare label only]' \
                 '--explain[add why an unpinned shell matters]'
             ;;
-        here)
-            profiles=(${(f)"$(__@SELF@_profiles)"})
-            _describe -t profiles 'profile' profiles
-            _arguments '--no-subfolders[this folder alone, without its subfolders]' \
-                '*--only-in[only this subfolder]:path:_files -/' \
-                '--only-valid-here[valid only where the file is now]' \
-                '--force[replace an existing file]' \
-                '--name[print the profile alone]' \
-                '--remove[delete the file here]' \
-                '--explain[how the lookup works]'
-            ;;
-        trust|untrust)
-            _arguments '1:path:_files -/'
+        dir)
+            if (( CURRENT == 3 )); then
+                local -a subs
+                subs=(
+                    'show:which .agpin covers this directory'
+                    'create:write ./.agpin and trust it'
+                    'set:change one key in the nearest .agpin'
+                    'unset:drop one key'
+                    'add:add an only-in subfolder'
+                    'remove:remove an only-in subfolder'
+                    'edit:open the nearest .agpin in your editor'
+                    'trust:trust a .agpin as it is now'
+                    'untrust:stop trusting a .agpin'
+                    'delete:delete ./.agpin'
+                    'name:print the profile alone'
+                )
+                _describe -t subcommands 'dir subcommand' subs
+                return
+            fi
+            case ${words[3]} in
+                create)
+                    profiles=(${(f)"$(__@SELF@_profiles)"})
+                    _describe -t profiles 'profile' profiles
+                    _arguments '--no-subfolders[this folder alone, without its subfolders]' \
+                        '*--only-in[only this subfolder]:path:_files -/' \
+                        '--only-valid-here[valid only where the file is now]' \
+                        '--force[replace an existing file]'
+                    ;;
+                set)
+                    if (( CURRENT == 4 )); then
+                        _values 'key' profile include-subfolders only-valid-at
+                    else
+                        case ${words[4]} in
+                            profile)
+                                profiles=(${(f)"$(__@SELF@_profiles)"})
+                                _describe -t profiles 'profile' profiles
+                                ;;
+                            include-subfolders) _values 'value' yes no ;;
+                            only-valid-at) _files -/ ;;
+                        esac
+                    fi
+                    ;;
+                unset) _values 'key' include-subfolders only-in only-valid-at ;;
+                add|remove)
+                    if (( CURRENT == 4 )); then
+                        _values 'key' only-in
+                    else
+                        _files -/
+                    fi
+                    ;;
+                trust|untrust) _files -/ ;;
+                show) _arguments '--explain[how the lookup works]' ;;
+            esac
             ;;
         autopin)
             _arguments '--shell[shell to target]:shell:(bash zsh fish)'
@@ -6076,9 +6454,7 @@ complete -c @SELF@ -n '__fish_use_subcommand' -a env -d 'Print exports, for eval
 complete -c @SELF@ -n '__fish_use_subcommand' -a path -d 'Print the config root of a profile'
 complete -c @SELF@ -n '__fish_use_subcommand' -a which -d 'Which profile this shell is pinned to'
 complete -c @SELF@ -n '__fish_use_subcommand' -a teams -d 'Turn agent teams on or off for a profile'
-complete -c @SELF@ -n '__fish_use_subcommand' -a here -d 'The .agpin for this directory, or write one'
-complete -c @SELF@ -n '__fish_use_subcommand' -a trust -d 'Trust a .agpin as it is now'
-complete -c @SELF@ -n '__fish_use_subcommand' -a untrust -d 'Stop trusting a .agpin'
+complete -c @SELF@ -n '__fish_use_subcommand' -a dir -d 'The .agpin file for this directory'
 complete -c @SELF@ -n '__fish_use_subcommand' -a autopin -d 'Print the hook that pins the shell as you cd'
 complete -c @SELF@ -n '__fish_use_subcommand' -a guard -d 'Print the unpinned-run guard'
 complete -c @SELF@ -n '__fish_use_subcommand' -a shellrc -d 'Print the rc-file block for one shell'
@@ -6094,14 +6470,17 @@ complete -c @SELF@ -n '__fish_use_subcommand' -a version -d 'Print the version'
 complete -c @SELF@ -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c @SELF@ -n '__fish_use_subcommand' -a '(__@SELF@_profiles)' -d Profile
 
-complete -c @SELF@ -n '__fish_seen_subcommand_from run shell env path desktop remove app code idea teams here' -a '(__@SELF@_profiles)' -d Profile
-complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l no-subfolders -d 'This folder alone, without its subfolders'
-complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l only-in -d 'Only this subfolder' -a '(__fish_complete_directories)'
-complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l only-valid-here -d 'Valid only where the file is now'
-complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l force -d 'Replace an existing file'
-complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l name -d 'Print the profile alone'
-complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l remove -d 'Delete the file here'
-complete -c @SELF@ -n '__fish_seen_subcommand_from trust untrust' -a '(__fish_complete_directories)'
+complete -c @SELF@ -n '__fish_seen_subcommand_from run shell env path desktop remove app code idea teams' -a '(__@SELF@_profiles)' -d Profile
+complete -c @SELF@ -n '__fish_seen_subcommand_from dir; and not __fish_seen_subcommand_from show create set unset add remove edit trust untrust delete name' -a 'show create set unset add remove edit trust untrust delete name'
+complete -c @SELF@ -n '__fish_seen_subcommand_from dir; and __fish_seen_subcommand_from create' -a '(__@SELF@_profiles)' -d Profile
+complete -c @SELF@ -n '__fish_seen_subcommand_from dir; and __fish_seen_subcommand_from create' -l no-subfolders -d 'This folder alone, without its subfolders'
+complete -c @SELF@ -n '__fish_seen_subcommand_from dir; and __fish_seen_subcommand_from create' -l only-in -d 'Only this subfolder' -a '(__fish_complete_directories)'
+complete -c @SELF@ -n '__fish_seen_subcommand_from dir; and __fish_seen_subcommand_from create' -l only-valid-here -d 'Valid only where the file is now'
+complete -c @SELF@ -n '__fish_seen_subcommand_from dir; and __fish_seen_subcommand_from create' -l force -d 'Replace an existing file'
+complete -c @SELF@ -n '__fish_seen_subcommand_from dir; and __fish_seen_subcommand_from set' -a 'profile include-subfolders only-valid-at'
+complete -c @SELF@ -n '__fish_seen_subcommand_from dir; and __fish_seen_subcommand_from unset' -a 'include-subfolders only-in only-valid-at'
+complete -c @SELF@ -n '__fish_seen_subcommand_from dir; and __fish_seen_subcommand_from add remove' -a 'only-in'
+complete -c @SELF@ -n '__fish_seen_subcommand_from dir; and __fish_seen_subcommand_from trust untrust' -a '(__fish_complete_directories)'
 complete -c @SELF@ -n '__fish_seen_subcommand_from teams' -a 'on off' -d State
 complete -c @SELF@ -n '__fish_seen_subcommand_from teams' -l explain -d 'What it reaches and what to know first'
 
@@ -6349,25 +6728,34 @@ PINNED EXECUTION
                           before turning it on.
 
 DIRECTORIES
-  here                    Which .agpin covers this directory, and why. The
-                          lookup walks up through the parents, never down,
-                          and the nearest file that covers it wins.
-  here <name> [--no-subfolders] [--only-in PATH]... [--only-valid-here] [--force]
+  A .agpin file names the profile for its folder. The lookup walks up from
+  the current directory, never down, and the nearest file that covers it
+  wins. Full guide: docs/DIRECTORIES.md
+  dir [show] [--explain]  Which .agpin covers this directory, and why.
+  dir create <name> [--no-subfolders] [--only-in SUBFOLDER]... [--only-valid-here] [--force]
                           Write ./.agpin naming a profile, and trust it. It
                           covers this folder and all its subfolders unless
-                          --no-subfolders. --only-in limits it to subfolders,
-                          relative to here. --only-valid-here makes it count
-                          only where it is, so a copy elsewhere is ignored.
-                          The file is labelled lines anyone can read:
-                            profile: brygga
-                            include-subfolders: yes
-  here --name             Print the profile alone, for scripts.
-  here --remove           Delete ./.agpin and forget that it was trusted.
-  trust [path]            Trust a .agpin, exactly as it is now, after showing
-                          it. A file is ignored until trusted, and any edit
-                          makes it untrusted again. With no path, the nearest
-                          .agpin walking up.
-  untrust [path]          Stop trusting one.
+                          --no-subfolders. --only-in limits it to subfolders.
+                          --only-valid-here makes it count only where it is.
+  dir set <key> <value>   Change one key in the nearest .agpin: profile,
+                          include-subfolders (yes|no), only-valid-at (a path,
+                          or here). Comments are kept.
+  dir unset <key>         Drop include-subfolders, only-valid-at or every
+                          only-in.
+  dir add only-in <subfolder>
+  dir remove only-in <subfolder>
+                          Add or remove one subfolder.
+                          set, unset, add and remove keep a trusted file
+                          trusted, and leave an untrusted one untrusted.
+  dir edit                Open the nearest .agpin in $VISUAL or $EDITOR, or a
+                          template here when there is none. It is checked
+                          on save, never saved broken, and trusted.
+  dir trust [path]        Trust a .agpin exactly as it is now, after showing
+                          it. Until then it is ignored, and an edit by hand
+                          makes it untrusted again.
+  dir untrust [path]      Stop trusting one.
+  dir delete              Delete ./.agpin and forget that it was trusted.
+  dir name                Print the profile alone, for scripts.
   autopin [--shell bash|zsh|fish]
                           Print a hook that pins the shell as you cd: into a
                           directory a trusted .agpin covers, and out again.
@@ -6512,9 +6900,7 @@ main() {
         path)     cmd_path "$@" ;;
         which)    cmd_which "$@" ;;
         teams)    cmd_teams "$@" ;;
-        here)     cmd_here "$@" ;;
-        trust)    cmd_trust "$@" ;;
-        untrust)  cmd_untrust "$@" ;;
+        dir)      cmd_dir "$@" ;;
         autopin)  cmd_autopin "$@" ;;
         guard)    cmd_guard "$@" ;;
         shellrc)  cmd_shellrc "$@" ;;

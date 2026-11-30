@@ -60,7 +60,7 @@ INSTALLER="$ROOT/tools/install.sh"
 # The files that may carry generated examples. A block anywhere else is not
 # looked for, so a stray marker cannot make this script rewrite a file it
 # was never meant to touch.
-DOC_FILES="README.md docs/SETUP.md docs/USE.md docs/INSTALL.md docs/DESKTOP.md docs/AUDIT.md docs/TROUBLESHOOTING.md docs/OFFBOARDING.md docs/LIMITS.md docs/CONTRIBUTING.md"
+DOC_FILES="README.md docs/SETUP.md docs/USE.md docs/DIRECTORIES.md docs/INSTALL.md docs/DESKTOP.md docs/AUDIT.md docs/TROUBLESHOOTING.md docs/OFFBOARDING.md docs/LIMITS.md docs/CONTRIBUTING.md"
 
 # The user and the paths every example is rewritten to. The throwaway HOME
 # becomes DOC_HOME, and a checkout the installer links to becomes DOC_SRC.
@@ -574,51 +574,129 @@ ex_teams_off() {
     agpin teams brygga off
 }
 
-scenario here-write
-ex_here_write() {
+scenario dir-create
+ex_dir_create() {
     two_profiles
     mkdir -p "$H/work/brygga"
     SHOWN='cd ~/work/brygga
-agpin here brygga'
-    (cd "$H/work/brygga" && agpin here brygga)
+agpin dir create brygga'
+    (cd "$H/work/brygga" && agpin dir create brygga)
 }
 
-scenario here-report
-ex_here_report() {
+scenario dir-file
+ex_dir_file() {
+    two_profiles
+    mkdir -p "$H/work/brygga"
+    (cd "$H/work/brygga" && quiet dir create brygga)
+    SHOWN='cat ~/work/brygga/.agpin'
+    cat "$H/work/brygga/.agpin"
+}
+
+scenario dir-show
+ex_dir_show() {
     two_profiles
     mkdir -p "$H/work/brygga/api/src"
-    (cd "$H/work/brygga" && quiet here brygga)
+    (cd "$H/work/brygga" && quiet dir create brygga)
     SHOWN='cd ~/work/brygga/api/src
-agpin here'
-    (cd "$H/work/brygga/api/src" && agpin here)
+agpin dir'
+    (cd "$H/work/brygga/api/src" && agpin dir)
 }
 
-scenario here-changed
-ex_here_changed() {
+scenario dir-show-skipped
+ex_dir_show_skipped() {
+    two_profiles
+    mkdir -p "$H/work/brygga/docs" "$H/work/brygga/api"
+    (cd "$H/work/brygga" && quiet dir create brygga)
+    (cd "$H/work/brygga/docs" && quiet dir create havnelab --no-subfolders)
+    mkdir -p "$H/work/brygga/docs/drafts"
+    SHOWN='cd ~/work/brygga/docs/drafts
+agpin dir'
+    (cd "$H/work/brygga/docs/drafts" && agpin dir)
+}
+
+scenario dir-set
+ex_dir_set() {
+    two_profiles
+    mkdir -p "$H/work/brygga/api"
+    (cd "$H/work/brygga" && quiet dir create brygga)
+    SHOWN='cd ~/work/brygga/api
+agpin dir set include-subfolders no'
+    (cd "$H/work/brygga/api" && agpin dir set include-subfolders no)
+}
+
+scenario dir-add
+ex_dir_add() {
+    two_profiles
+    mkdir -p "$H/work/brygga/api" "$H/work/brygga/web"
+    (cd "$H/work/brygga" && quiet dir create brygga)
+    SHOWN='cd ~/work/brygga
+agpin dir add only-in api
+agpin dir add only-in web'
+    (cd "$H/work/brygga" && agpin dir add only-in api && agpin dir add only-in web)
+}
+
+# stand_in_vi <sed-expression>: a vi that prints what it opened, the screen
+# the reader would see, and then makes one edit as the reader would, so the
+# example shows `dir edit` end to end without a terminal.
+stand_in_vi() {
+    {
+        printf '#!/bin/sh\n'
+        printf 'cat "$1"\n'
+        printf 'printf -- "--- (edited and saved) ---\\n"\n'
+        printf 'sed "%s" "$1" > "$1.x" && mv "$1.x" "$1"\n' "$1"
+    } > "$H/bin/vi"
+    chmod +x "$H/bin/vi"
+}
+
+scenario dir-edit-template
+ex_dir_edit_template() {
+    two_profiles
+    mkdir -p "$H/work/havnelab"
+    stand_in_vi 's/^profile: *$/profile: havnelab/'
+    SHOWN='cd ~/work/havnelab
+agpin dir edit'
+    (cd "$H/work/havnelab" && in_fixture EDITOR=vi "$BASH_BIN" "$H/.local/bin/agpin" dir edit 2>&1)
+    return 0
+}
+
+scenario dir-edit-broken
+ex_dir_edit_broken() {
     two_profiles
     mkdir -p "$H/work/brygga"
-    (cd "$H/work/brygga" && quiet here brygga)
+    (cd "$H/work/brygga" && quiet dir create brygga)
+    stand_in_vi 's/^include-subfolders: yes/include-subfolder: no/'
+    SHOWN='cd ~/work/brygga
+agpin dir edit'
+    (cd "$H/work/brygga" && in_fixture EDITOR=vi "$BASH_BIN" "$H/.local/bin/agpin" dir edit </dev/null 2>&1)
+    return 0
+}
+
+scenario dir-changed
+ex_dir_changed() {
+    two_profiles
+    mkdir -p "$H/work/brygga"
+    (cd "$H/work/brygga" && quiet dir create brygga)
     printf 'only-in: api\n' >> "$H/work/brygga/.agpin"
     SHOWN='cd ~/work/brygga
-agpin here'
-    (cd "$H/work/brygga" && agpin here)
+agpin dir'
+    (cd "$H/work/brygga" && agpin dir)
 }
 
-scenario here-trust
-ex_here_trust() {
+scenario dir-trust
+ex_dir_trust() {
     two_profiles
     mkdir -p "$H/work/brygga"
-    (cd "$H/work/brygga" && quiet here brygga)
+    (cd "$H/work/brygga" && quiet dir create brygga)
     printf 'only-in: api\n' >> "$H/work/brygga/.agpin"
-    SHOWN='agpin trust ~/work/brygga'
-    agpin trust "$H/work/brygga"
+    SHOWN='agpin dir trust ~/work/brygga'
+    agpin dir trust "$H/work/brygga"
 }
 
 scenario guard-agpin
 ex_guard_agpin() {
     two_profiles
     mkdir -p "$H/work/havnelab"
-    (cd "$H/work/havnelab" && quiet here havnelab)
+    (cd "$H/work/havnelab" && quiet dir create havnelab)
     SHOWN='eval "$(agpin guard)"
 eval "$(agpin env brygga)"
 cd ~/work/havnelab
@@ -651,7 +729,7 @@ scenario err-agpin-disagrees
 ex_err_agpin_disagrees() {
     two_profiles
     mkdir -p "$H/work/havnelab"
-    (cd "$H/work/havnelab" && quiet here havnelab)
+    (cd "$H/work/havnelab" && quiet dir create havnelab)
     SHOWN='eval "$(agpin env brygga)"
 cd ~/work/havnelab
 agpin run'
