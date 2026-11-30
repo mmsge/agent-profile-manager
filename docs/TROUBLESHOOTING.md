@@ -93,6 +93,98 @@ Fix: `agpin teams <profile> on`, `agpin teams <profile> off`, or no state at
 all to be told which it is. [Agent teams](USE.md#agent-teams) has what the
 switch reaches.
 
+## "Refusing to run claude: this shell is pinned to \<one\>, and .../.agpin names \<another\>."
+
+<!-- BEGIN GENERATED: example guard-agpin (tools/gen-doc-examples.sh) -->
+```sh
+eval "$(agpin guard)"
+eval "$(agpin env brygga)"
+cd ~/work/havnelab
+claude
+```
+
+```
+Refusing to run claude: this shell is pinned to brygga, and /Users/alex/work/havnelab/.agpin names havnelab.
+One of the two is wrong, and running would write to whichever it is.
+Use the directory's:  agpin run havnelab
+Or keep the pin:      command claude [args...]
+```
+<!-- END GENERATED: example guard-agpin -->
+
+Cause: the shell is pinned to one profile, and a trusted `.agpin` covering
+this directory names a different one. One of the two is wrong, so the guard
+refuses rather than write to whichever it is. `agpin run`, `shell` and `env`
+with no profile named refuse the same way, as "this shell is pinned to
+\<one\>, and .../.agpin names \<another\>":
+
+<!-- BEGIN GENERATED: example err-agpin-disagrees (tools/gen-doc-examples.sh) -->
+```sh
+eval "$(agpin env brygga)"
+cd ~/work/havnelab
+agpin run
+```
+
+```
+agpin: this shell is pinned to brygga, and /Users/alex/work/havnelab/.agpin names havnelab
+Refusing, since one of the two is wrong. Name the profile to choose: agpin run havnelab
+```
+<!-- END GENERATED: example err-agpin-disagrees -->
+
+Fix: decide which is right. `agpin run <profile>` with the directory's
+profile runs that once; `eval "$(agpin env <profile>)"` re-pins the shell; or
+`command claude` keeps the pin you have. If the file is the wrong one, `agpin
+dir set profile <name>` fixes it.
+[When the shell and the folder disagree](DIRECTORIES.md#when-the-shell-and-the-folder-disagree) has the rules.
+
+## "no profile named, and no .agpin covers this directory"
+
+<!-- BEGIN GENERATED: example err-agpin-none (tools/gen-doc-examples.sh) -->
+```sh
+cd ~/src/elsewhere
+agpin run
+```
+
+```
+agpin: no profile named, and no .agpin covers this directory
+Name one: agpin run <profile>, or write one here: agpin dir create <profile>
+```
+<!-- END GENERATED: example err-agpin-none -->
+
+Cause: `run`, `shell` or `env` was given no profile, or `run` a first argument
+that is a flag, and no `.agpin` in this directory or any parent covers it.
+
+Fix: name the profile, or write a file in the
+folder that should use it: `agpin dir create <profile>`. `agpin dir` lists any
+file it passed over on the way up, and why it did not cover this directory.
+
+## ".../.agpin names \<profile\>, but it is not trusted, so it is not used."
+
+<!-- BEGIN GENERATED: example err-agpin-untrusted (tools/gen-doc-examples.sh) -->
+```sh
+cd ~/src/cloned
+agpin run
+```
+
+```
+/Users/alex/src/cloned/.agpin names havnelab, but it is not trusted, so it is not used.
+Read it, then trust it with: agpin dir trust '/Users/alex/src/cloned'
+agpin: no profile named, and the .agpin here cannot be used
+```
+<!-- END GENERATED: example err-agpin-untrusted -->
+
+Cause: a `.agpin` covers this directory, but this machine has never trusted
+it. Files written by `agpin dir create` or saved by `agpin dir edit` are
+trusted; one that
+arrived any other way, in a cloned repository for instance, is not. The same
+message says "it changed after it was trusted" when the file has been edited
+since by hand: any change at all, a comment included, needs trusting again.
+`agpin dir set`, `add` and `remove` keep a trusted file trusted.
+
+Fix: read the file, and if it names the account this directory's work
+belongs to, `agpin dir trust <directory>`. If it does not, delete it or leave it:
+untrusted, it does nothing, and an untrusted file is never skipped in favour
+of a parent's.
+
 ## "the 'claude' command is not on your PATH"
 
 <!-- BEGIN GENERATED: example err-claude-not-on-path (tools/gen-doc-examples.sh) -->

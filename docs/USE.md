@@ -1,7 +1,7 @@
 # Daily use
 
 Everything after setup: the commands, the guard, the picker, pinning a
-shell, completions and the output levels. Every output
+shell, a profile per directory, completions and the output levels. Every output
 shown is generated from a real run of the tool.
 
 ## The commands
@@ -27,6 +27,9 @@ agpin idea brygga ~/src/x   # the same for the JetBrains IDEs
 agpin shellrc             # the rc-file lines, in your own shell's dialect
 eval "$(agpin guard)"     # refuse to run the agent unpinned
 claude brygga             # with the guard on, this pins and runs
+agpin dir create brygga   # this folder and everything under it use brygga
+claude                    # with the guard on and a .agpin above, this pins and runs
+agpin dir                 # which .agpin covers this folder, and why
 ```
 
 Adding a fourth account is one command and no edit to any file.
@@ -72,9 +75,14 @@ PROFILES
 PINNED EXECUTION
   <name> [args...]        Run the agent's CLI pinned to that profile. A bare
                           profile name is short for run.
-  run <name> [args...]    Run the agent's CLI pinned to a profile.
-  shell <name>            Open an interactive subshell pinned to a profile.
-  env <name>              Print exports. Use: eval "$(agpin env work)"
+  run [name] [args...]    Run the agent's CLI pinned to a profile. With no
+                          name, or a first argument that is a flag, the
+                          profile comes from the .agpin covering this
+                          directory.
+  shell [name]            Open an interactive subshell pinned to a profile,
+                          or to the .agpin's when no name is given.
+  env [name]              Print exports. Use: eval "$(agpin env work)"
+                          With no name, the .agpin's profile.
   path <name>             Print a profile's config root.
   which [--label] [--explain]
                           Which profile this shell is pinned to, if any.
@@ -87,6 +95,41 @@ PINNED EXECUTION
                           no agent teams, so desktop and app are unchanged.
                           --explain adds what it reaches and what to know
                           before turning it on.
+
+DIRECTORIES
+  A .agpin file names the profile for its folder. The lookup walks up from
+  the current directory, never down, and the nearest file that covers it
+  wins. Full guide: docs/DIRECTORIES.md
+  dir [show] [--explain]  Which .agpin covers this directory, and why.
+  dir create <name> [--no-subfolders] [--only-in SUBFOLDER]... [--only-valid-here] [--force]
+                          Write ./.agpin naming a profile, and trust it. It
+                          covers this folder and all its subfolders unless
+                          --no-subfolders. --only-in limits it to subfolders.
+                          --only-valid-here makes it count only where it is.
+  dir set <key> <value>   Change one key in the nearest .agpin: profile,
+                          include-subfolders (yes|no), only-valid-at (a path,
+                          or here). Comments are kept.
+  dir unset <key>         Drop include-subfolders, only-valid-at or every
+                          only-in.
+  dir add only-in <subfolder>
+  dir remove only-in <subfolder>
+                          Add or remove one subfolder.
+                          set, unset, add and remove keep a trusted file
+                          trusted, and leave an untrusted one untrusted.
+  dir edit                Open the nearest .agpin in $VISUAL or $EDITOR, or a
+                          template here when there is none. It is checked
+                          on save, never saved broken, and trusted.
+  dir trust [path]        Trust a .agpin exactly as it is now, after showing
+                          it. Until then it is ignored, and an edit by hand
+                          makes it untrusted again.
+  dir untrust [path]      Stop trusting one.
+  dir delete              Delete ./.agpin and forget that it was trusted.
+  dir name                Print the profile alone, for scripts.
+  autopin [--shell bash|zsh|fish]
+                          Print a hook that pins the shell as you cd: into a
+                          directory a trusted .agpin covers, and out again.
+                          It only ever removes a pin it made. Add to your rc
+                          file: eval "$(agpin autopin)"
 
 IDEs
   code <name> [path] [--app NAME] [--new-instance]
@@ -133,8 +176,10 @@ SHELL
                           what each line does. Nothing is written anywhere.
   guard [--shell bash|zsh|fish]
                           Print a shell function that refuses to run the agent
-                          unpinned, and turns a leading profile name into a
-                          pinned run. bash and zsh share one form; fish gets
+                          unpinned, and turns a leading profile name, or a
+                          trusted .agpin covering the directory, into a pinned
+                          run. Pinned, it refuses when a .agpin here names
+                          another profile. bash and zsh share one form; fish gets
                           its own, chosen by --shell or by reading $SHELL when
                           --shell is not given. Add to your rc file:
                             eval "$(agpin guard)"
@@ -434,6 +479,26 @@ to say which shell you are in.
 What the guard cannot see, scripts, cron jobs, MCP servers that spawn the CLI
 and the `command claude` hatch itself, is listed in
 [What this does not protect against](LIMITS.md).
+
+## A profile per directory
+
+When every customer has its own folder, a `.agpin` file in it can say which
+profile the work there belongs to:
+
+```sh
+cd ~/work/brygga
+agpin dir create brygga    # writes and trusts ~/work/brygga/.agpin
+cd api/src
+claude                     # with the guard: pins to brygga
+```
+
+The file is plain `key: value` lines (`profile: brygga`,
+`include-subfolders: yes`), found by walking up from the current directory.
+It is used only once trusted, and a shell pinned to another profile is
+refused rather than guessed between. `agpin dir set`, `dir add` and `dir edit`
+change it, and an optional hook pins the shell as you `cd`.
+[A profile per folder](DIRECTORIES.md) is the full guide: the file, the
+lookup, every command, trust, and recipes.
 
 ## Completions
 
