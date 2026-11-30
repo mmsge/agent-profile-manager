@@ -598,7 +598,7 @@ ex_here_changed() {
     two_profiles
     mkdir -p "$H/work/brygga"
     (cd "$H/work/brygga" && quiet here brygga)
-    printf 'scope here\n' >> "$H/work/brygga/.agpin"
+    printf 'only-in: api\n' >> "$H/work/brygga/.agpin"
     SHOWN='cd ~/work/brygga
 agpin here'
     (cd "$H/work/brygga" && agpin here)
@@ -609,7 +609,7 @@ ex_here_trust() {
     two_profiles
     mkdir -p "$H/work/brygga"
     (cd "$H/work/brygga" && quiet here brygga)
-    printf 'scope here\n' >> "$H/work/brygga/.agpin"
+    printf 'only-in: api\n' >> "$H/work/brygga/.agpin"
     SHOWN='agpin trust ~/work/brygga'
     agpin trust "$H/work/brygga"
 }
@@ -632,7 +632,7 @@ scenario err-agpin-untrusted
 ex_err_agpin_untrusted() {
     two_profiles
     mkdir -p "$H/src/cloned"
-    printf 'havnelab\n' > "$H/src/cloned/.agpin"
+    printf 'profile: havnelab\n' > "$H/src/cloned/.agpin"
     SHOWN='cd ~/src/cloned
 agpin run'
     (cd "$H/src/cloned" && agpin run)

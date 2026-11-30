@@ -99,13 +99,15 @@ DIRECTORIES
   here                    Which .agpin covers this directory, and why. The
                           lookup walks up through the parents, never down,
                           and the nearest file that covers it wins.
-  here <name> [--scope here|below] [--only PATH]... [--at] [--force]
-                          Write ./.agpin naming a profile, and trust it.
-                          --scope here covers this directory alone; below,
-                          the default, everything under it too. --only
-                          limits it to subdirectories, relative to here.
-                          --at makes it count only where it is, so a copy
-                          elsewhere is ignored.
+  here <name> [--no-subfolders] [--only-in PATH]... [--only-valid-here] [--force]
+                          Write ./.agpin naming a profile, and trust it. It
+                          covers this folder and all its subfolders unless
+                          --no-subfolders. --only-in limits it to subfolders,
+                          relative to here. --only-valid-here makes it count
+                          only where it is, so a copy elsewhere is ignored.
+                          The file is labelled lines anyone can read:
+                            profile: brygga
+                            include-subfolders: yes
   here --name             Print the profile alone, for scripts.
   here --remove           Delete ./.agpin and forget that it was trusted.
   trust [path]            Trust a .agpin, exactly as it is now, after showing
@@ -481,7 +483,7 @@ agpin here brygga
 ```
 
 ```
-Wrote /Users/alex/work/brygga/.agpin: brygga for this directory and everything under it.
+Wrote /Users/alex/work/brygga/.agpin: brygga for this folder and all its subfolders.
 Trusted on this machine. Edit it by hand and it needs agpin trust again.
 Next: claude, with the guard installed, or agpin run, pins to brygga here.
 ```
@@ -507,37 +509,46 @@ agpin here
 ```
 This directory uses brygga.
   file     /Users/alex/work/brygga/.agpin
-  covers   its directory and everything under it
+  covers   its folder and all its subfolders
   trusted  yes
 This shell is not pinned. claude, with the guard installed, and agpin run pin to brygga here.
 ```
 <!-- END GENERATED: example here-report -->
 
-**The file** is the profile name on the first line that is not a comment, then
-up to three settings, one per line:
+**The file** is labelled lines, one `key: value` per line, so anyone opening
+it can tell what it says without knowing the tool. Only `profile:` is
+required:
 
 <!-- illustrative: the contents of a file, not the output of a command -->
 ```
-# ~/work/brygga/.agpin
-brygga
-scope here        # this directory alone; below, the default, adds everything under it
-only api          # only these subdirectories, relative to the file; may repeat
-only web
-at /Users/alex/work/brygga   # count only while the file sits exactly here
+# Which agpin profile to use here
+profile: brygga
+include-subfolders: yes             # yes, the default: every folder below too; no: this folder alone
+only-in: api                        # only these subfolders, relative to the file; may repeat
+only-in: web
+only-valid-at: /Users/alex/work/brygga   # ignored anywhere but this folder
 ```
 
-`agpin here brygga --scope here --only api --only web --at` writes the same
-thing. `only` and `scope` combine: with `scope here`, only the directories
-named; with `below`, those and everything under them. The file's own directory is
-not covered once `only` is set, because it is not one of the paths named. A
-file that does not cover the current directory is skipped, and the walk goes
-on to the parents, so a `scope here` file in a subdirectory does not hide the
-one above it from the directories beside it.
+| Key | Value | Meaning |
+| --- | --- | --- |
+| `profile` | a profile name | The profile to use. Required, once. |
+| `include-subfolders` | `yes` or `no` | `yes`, the default, covers every folder below as well. `no` covers the one folder alone. |
+| `only-in` | a subfolder, relative to the file | Covers only these subfolders, and below them unless `include-subfolders: no`. May repeat. The file's own folder is then not covered. |
+| `only-valid-at` | an absolute path | The file counts only while it sits in exactly this folder. |
 
-`at` is for files that travel. A copy, a move or a clone of a repository that
-carries one is inert anywhere but the directory it names. Unknown settings,
-a misspelt `scope` included, make the file unusable rather than ignored, since
-a typo that quietly fell back to the default would widen its reach.
+`agpin here brygga --only-in api --only-in web --only-valid-here` writes the
+same file, and `--no-subfolders` writes `include-subfolders: no`. A `#`
+starts a comment at the start of a line or after a space, so a path with a
+`#` in it stays whole. A file that does not cover the current directory is
+skipped, and the walk goes on to the parents, so a file with
+`include-subfolders: no` in a subfolder does not hide the one above it from
+the folders beside it.
+
+`only-valid-at` is for files that travel. A copy, a move or a clone of a
+repository that carries one is inert anywhere but the folder it names.
+Unknown keys, a misspelt one included, make the file unusable rather than
+ignored, since a typo that quietly fell back to the default would widen its
+reach, and the message names the line.
 
 **A file counts only once it is trusted.** A cloned repository can ship a
 `.agpin`. It can only name a profile that already exists on this machine, but
@@ -552,8 +563,10 @@ agpin here
 ```
 
 ```
-/Users/alex/work/brygga/.agpin names brygga, but it changed after it was trusted, so it is not used.
-Read it, then trust it with: agpin trust '/Users/alex/work/brygga'
+No .agpin covers this directory.
+
+Passed over on the way up, because they do not cover this directory:
+  /Users/alex/work/brygga/.agpin: it is only for api, and this is none of them
 ```
 <!-- END GENERATED: example here-changed -->
 
@@ -564,12 +577,13 @@ agpin trust ~/work/brygga
 
 ```
 /Users/alex/work/brygga/.agpin:
-  | # Written by agpin here. Trusted on this machine only: edit it, and it
-  | # needs agpin trust again before it counts.
-  | brygga
-  | scope here
+  | # Which agpin profile to use here. Written by agpin here, and trusted
+  | # on this machine only: edit it, and it needs agpin trust again.
+  | profile: brygga
+  | include-subfolders: yes
+  | only-in: api
 
-Trusted: brygga for its directory only, not what is under it.
+Trusted: brygga for api only, including its subfolders.
 Any edit to it, even one character, needs agpin trust again.
 ```
 <!-- END GENERATED: example here-trust -->

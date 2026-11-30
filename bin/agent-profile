@@ -2357,27 +2357,38 @@ cmd_which() {
 #
 # A file named .agpin in a directory names the profile to use there, so that
 # standing in /work/clientA is enough to say which account the work belongs
-# to. The first line that is not a comment is the profile name, alone. Three
-# optional settings follow it, one per line:
+# to. It is labelled lines, one `key: value` per line, so a reader who has
+# never seen the tool can still tell what it says:
 #
-#   scope here|below   below (the default) is the directory holding the file
-#                      and everything under it; here is that directory alone
-#   only <path>        only these subdirectories, relative to the file's own
-#                      directory, and under them when the scope is below.
-#                      May repeat. The file's own directory is then not
-#                      covered, because it is not one of the paths named
-#   at <path>          the file counts only while it sits in exactly this
-#                      directory, so a copy, a move or a clone elsewhere is
-#                      inert rather than quietly pinning somewhere new
+#   # Which agpin profile to use here
+#   profile: brygga
+#   include-subfolders: yes
+#   only-in: api
+#   only-valid-at: /work/clientA
+#
+#   profile             required, once: the profile to use
+#   include-subfolders  yes (the default) covers the folder holding the file
+#                       and everything below it; no covers that folder alone
+#   only-in             only these subfolders, relative to the file's own
+#                       folder, and below them unless include-subfolders is
+#                       no. May repeat. The file's own folder is then not
+#                       covered, because it is not one of the paths named
+#   only-valid-at       the file counts only while it sits in exactly this
+#                       folder, so a copy, a move or a clone elsewhere is
+#                       inert rather than quietly pinning somewhere new
+#
+# `#` starts a comment at the start of a line or after a space. Keys are
+# exact: an unknown or misspelt key makes the file unusable rather than
+# ignored, because a typo that fell back to a default could widen its reach.
 #
 # Lookup walks up from the current directory through its parents, never down
 # into children, and the nearest file that covers the current directory wins.
-# A file whose scope does not cover it is skipped and the walk goes on, so a
-# `scope here` file deeper down does not hide the one above it from the
-# directories beside it. The walk follows the path as the shell has it, so
-# every path shown is one the reader recognises; covering, `at` and the trust
-# list compare paths physically, after symlinks, so a symlinked checkout and
-# its target agree.
+# A file that does not cover it is skipped and the walk goes on, so a file
+# with include-subfolders: no deeper down does not hide the one above it from
+# the folders beside it. The walk follows the path as the shell has it, so
+# every path shown is one the reader recognises; covering, only-valid-at and
+# the trust list compare paths physically, after symlinks, so a symlinked
+# checkout and its target agree.
 #
 # A file is honoured only once it is trusted. A cloned repository can ship a
 # .agpin, and while it can only name a profile that already exists on this
@@ -2447,10 +2458,11 @@ dirfile_rel_ok() {
 
 # dirfile_parse <file>
 #
-# Sets _dp_name, _dp_scope (here or below), _dp_only (one path per line, or
-# empty), _dp_at (or empty) and, on failure, _dp_error. Strict on purpose: an
-# unknown setting is an error rather than ignored, because a misspelt `scope`
-# that silently became the default would widen the file's reach.
+# Sets _dp_name, _dp_scope (below when include-subfolders is yes, here when
+# no), _dp_only (one path per line, or empty), _dp_at (or empty) and, on
+# failure, _dp_error naming the line. Strict on purpose: an unknown key is an
+# error rather than ignored, because a misspelt include-subfolders that
+# silently became the default would widen the file's reach.
 dirfile_parse() {
     _dp_name=""
     _dp_scope="below"
@@ -2461,64 +2473,84 @@ dirfile_parse() {
     _dp_n=0
     while IFS= read -r _dp_line || [ -n "$_dp_line" ]; do
         _dp_n=$((_dp_n + 1))
-        trim_ws "${_dp_line%%#*}"
+        trim_ws "$_dp_line"
+        case "$_tw" in '#'*) continue ;; esac
+        # A comment after a value needs a space before it, so a path that
+        # contains a # stays whole.
+        trim_ws "${_tw%%[[:space:]]#*}"
         _dp_line=$_tw
         [ -n "$_dp_line" ] || continue
-        _dp_key=${_dp_line%%[[:space:]]*}
-        trim_ws "${_dp_line#"$_dp_key"}"
-        _dp_val=$_tw
 
-        if [ -z "$_dp_name" ]; then
-            if [ -n "$_dp_val" ] || ! valid_name "$_dp_key"; then
-                _dp_error="line $_dp_n: the first line must be a profile name on its own, found '$_dp_line'"
+        case "$_dp_line" in
+            *:*) ;;
+            *)
+                _dp_error="line $_dp_n: expected 'key: value', found '$_dp_line'"
                 return 1
-            fi
-            _dp_name=$_dp_key
-            continue
+                ;;
+        esac
+        trim_ws "${_dp_line%%:*}"
+        _dp_key=$_tw
+        trim_ws "${_dp_line#*:}"
+        _dp_val=$_tw
+        if [ -z "$_dp_val" ]; then
+            _dp_error="line $_dp_n: $_dp_key has no value"
+            return 1
         fi
 
         case "$_dp_key" in
-            scope)
+            profile)
+                if [ -n "$_dp_name" ]; then
+                    _dp_error="line $_dp_n: profile is given twice"
+                    return 1
+                fi
+                if ! valid_name "$_dp_val"; then
+                    _dp_error="line $_dp_n: '$_dp_val' is not a profile name (letters, digits, - and _)"
+                    return 1
+                fi
+                _dp_name=$_dp_val
+                ;;
+            include-subfolders)
                 case "$_dp_val" in
-                    here|below) ;;
-                    *) _dp_error="line $_dp_n: scope is here or below, not '$_dp_val'"; return 1 ;;
+                    yes) _dp_val="below" ;;
+                    no)  _dp_val="here" ;;
+                    *) _dp_error="line $_dp_n: include-subfolders is yes or no, not '$_dp_val'"; return 1 ;;
                 esac
                 if [ -n "$_dp_scope_set" ]; then
-                    _dp_error="line $_dp_n: scope is set twice"
+                    _dp_error="line $_dp_n: include-subfolders is given twice"
                     return 1
                 fi
                 _dp_scope=$_dp_val
                 _dp_scope_set=1
                 ;;
-            only)
+            only-in)
                 _dp_val=${_dp_val%/}
                 if ! dirfile_rel_ok "$_dp_val"; then
-                    _dp_error="line $_dp_n: only takes a path relative to the file, inside its directory, not '$_dp_val'"
+                    _dp_error="line $_dp_n: only-in takes a subfolder relative to the file, inside its folder, not '$_dp_val'"
                     return 1
                 fi
                 _dp_only="$_dp_only$_dp_val
 "
                 ;;
-            at)
+            only-valid-at)
                 case "$_dp_val" in
                     /*) ;;
-                    *) _dp_error="line $_dp_n: at takes an absolute path, not '$_dp_val'"; return 1 ;;
+                    *) _dp_error="line $_dp_n: only-valid-at takes an absolute path, not '$_dp_val'"; return 1 ;;
                 esac
                 if [ -n "$_dp_at" ]; then
-                    _dp_error="line $_dp_n: at is set twice"
+                    _dp_error="line $_dp_n: only-valid-at is given twice"
                     return 1
                 fi
                 _dp_at=$_dp_val
                 ;;
             *)
-                _dp_error="line $_dp_n: unknown setting '$_dp_key' (known: scope, only, at)"
+                _dp_error="line $_dp_n: unknown key '$_dp_key' (known: profile, include-subfolders, only-in, only-valid-at)"
                 return 1
                 ;;
         esac
     done < "$1"
 
     if [ -z "$_dp_name" ]; then
-        _dp_error="it names no profile"
+        _dp_error="it has no 'profile:' line"
         return 1
     fi
     return 0
@@ -2535,7 +2567,7 @@ dirfile_covers() {
         _dc_at=$(phys_dir "$_dp_at")
         [ -n "$_dc_at" ] || _dc_at=$_dp_at
         if [ "$_dc_at" != "$_dc_dir" ]; then
-            _dc_why="it says at $_dp_at, and it sits in $_dc_dir"
+            _dc_why="it is only valid at $_dp_at, and it sits in $_dc_dir"
             return 1
         fi
     fi
@@ -2569,9 +2601,9 @@ dirfile_covers() {
     [ -z "$_dc_hit" ] || return 0
 
     if [ -n "$_dp_only" ]; then
-        _dc_why="it covers only $(printf '%s' "$_dp_only" | tr '\n' ' ' | sed 's/ $//; s/ /, /g'), and this is none of them"
+        _dc_why="it is only for $(printf '%s' "$_dp_only" | tr '\n' ' ' | sed 's/ $//; s/ /, /g'), and this is none of them"
     else
-        _dc_why="its scope is here, and this is a directory under it"
+        _dc_why="it does not include subfolders, and this is one"
     fi
     return 1
 }
@@ -2753,7 +2785,7 @@ cmd_here() {
     _hr_only=""
     _hr_at=""
     _hr_force=""
-    _hr_usage="Try: $SELF here [<profile> [--scope here|below] [--only PATH]... [--at] [--force]] | --name | --remove"
+    _hr_usage="Try: $SELF here [<profile> [--no-subfolders] [--only-in PATH]... [--only-valid-here] [--force]] | --name | --remove"
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -2762,18 +2794,12 @@ cmd_here() {
             --remove)  _hr_mode="remove" ;;
             --explain) AGENT_PROFILE_EXPLAIN=1 ;;
             --force)   _hr_force=1 ;;
-            --at)      _hr_at=1 ;;
-            --scope)
-                shift; [ $# -gt 0 ] || die "--scope needs here or below"
-                case "$1" in
-                    here|below) _hr_scope="$1" ;;
-                    *) die "--scope is here or below, not '$1'" ;;
-                esac
-                ;;
-            --only)
-                shift; [ $# -gt 0 ] || die "--only needs a path"
+            --only-valid-here) _hr_at=1 ;;
+            --no-subfolders)   _hr_scope="here" ;;
+            --only-in)
+                shift; [ $# -gt 0 ] || die "--only-in needs a subfolder"
                 _hr_p=${1%/}
-                dirfile_rel_ok "$_hr_p" || die "--only takes a path relative to this directory, inside it, not '$1'"
+                dirfile_rel_ok "$_hr_p" || die "--only-in takes a subfolder relative to this folder, inside it, not '$1'"
                 _hr_only="$_hr_only$_hr_p
 "
                 ;;
@@ -2795,7 +2821,7 @@ $_hr_usage"
         return $?
     fi
     if [ -n "$_hr_scope$_hr_only$_hr_at$_hr_force" ]; then
-        die "--scope, --only, --at and --force are for writing a file, and need a profile
+        die "--no-subfolders, --only-in, --only-valid-here and --force are for writing a file, and need a profile
 $_hr_usage"
     fi
 
@@ -2853,21 +2879,25 @@ Replace it with: $SELF here $_hr_name --force"
     fi
 
     {
-        printf '# Written by %s here. Trusted on this machine only: edit it, and it\n' "$SELF"
-        printf '# needs %s trust again before it counts.\n' "$SELF"
-        printf '%s\n' "$_hr_name"
-        [ -z "$_hr_scope" ] || [ "$_hr_scope" = "below" ] || printf 'scope %s\n' "$_hr_scope"
+        printf '# Which %s profile to use here. Written by %s here, and trusted\n' "$SELF" "$SELF"
+        printf '# on this machine only: edit it, and it needs %s trust again.\n' "$SELF"
+        printf 'profile: %s\n' "$_hr_name"
+        if [ "$_hr_scope" = "here" ]; then
+            printf 'include-subfolders: no\n'
+        else
+            printf 'include-subfolders: yes\n'
+        fi
         printf '%s' "$_hr_only" | while IFS= read -r _hw_p; do
-            printf 'only %s\n' "$_hw_p"
+            printf 'only-in: %s\n' "$_hw_p"
         done
-        [ -z "$_hr_at" ] || printf 'at %s\n' "$_hw_dir"
+        [ -z "$_hr_at" ] || printf 'only-valid-at: %s\n' "$_hw_dir"
     } > "$_hw_file" || die "could not write $_hw_file"
     trust_record "$_hw_file"
 
     dirfile_parse "$_hw_file" || die "internal: wrote a file that does not parse: $_dp_error"
     printf 'Wrote %s: %s for %s.\n' "$_hw_file" "$_hr_name" "$(dirfile_reach "$_hw_dir")"
     printf 'Trusted on this machine. Edit it by hand and it needs %s trust again.\n' "$SELF"
-    [ -z "$_hr_at" ] || printf 'It counts only where it is: moved or copied anywhere else, it is ignored.\n'
+    [ -z "$_hr_at" ] || printf 'It is only valid where it is: moved or copied anywhere else, it is ignored.\n'
     printf 'Next: claude, with the guard installed, or %s run, pins to %s here.\n' "$SELF" "$_hr_name"
     return "$EX_OK"
 }
@@ -2876,15 +2906,19 @@ Replace it with: $SELF here $_hr_name --force"
 dirfile_reach() {
     if [ -n "$_dp_only" ]; then
         _drc_list=$(printf '%s' "$_dp_only" | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
+        case "$_drc_list" in
+            *,*) _drc_list=$(printf '%s' "$_drc_list" | sed 's/\(.*\), /\1 and /'); _drc_their="their" ;;
+            *)   _drc_their="its" ;;
+        esac
         if [ "$_dp_scope" = "here" ]; then
-            printf 'only %s, not what is under it' "$_drc_list"
+            printf '%s only, not %s subfolders' "$_drc_list" "$_drc_their"
         else
-            printf 'only %s, and everything under it' "$_drc_list"
+            printf '%s only, including %s subfolders' "$_drc_list" "$_drc_their"
         fi
     elif [ "$_dp_scope" = "here" ]; then
-        printf 'this directory only, not what is under it'
+        printf 'this folder only, without its subfolders'
     else
-        printf 'this directory and everything under it'
+        printf 'this folder and all its subfolders'
     fi
 }
 
@@ -2906,8 +2940,8 @@ here_report() {
             dirfile_parse "$_dr_file"
             printf 'This directory uses %s.\n' "$_dr_name"
             printf '  file     %s\n' "$_dr_file"
-            printf '  covers   %s\n' "$(dirfile_reach "$(dirname "$_dr_file")" | sed 's/^this directory/its directory/')"
-            [ -z "$_dp_at" ] || printf '  at       %s, and nowhere else\n' "$_dp_at"
+            printf '  covers   %s\n' "$(dirfile_reach "$(dirname "$_dr_file")" | sed 's/^this folder/its folder/')"
+            [ -z "$_dp_at" ] || printf '  valid    only at %s\n' "$_dp_at"
             printf '  trusted  yes\n'
             _hrp_pinned=$(pinned_root_of "$_dr_name")
             if [ -z "$_hrp_pinned" ]; then
@@ -2936,10 +2970,11 @@ here_report() {
         printf 'children, and the nearest %s that covers this directory wins. A file is\n' "$DIRFILE_NAME"
         printf 'used only once it is trusted: %s here trusts what it writes, and any other\n' "$SELF"
         printf 'file, or any edit, needs %s trust. The trust list is %s,\n' "$SELF" "$AGENT_PROFILE_TRUST_FILE"
-        printf 'outside every root. A file holds a profile name and these settings:\n'
-        printf '  scope here|below   this directory alone, or it and everything under it\n'
-        printf '  only <path>        only these subdirectories, relative to the file\n'
-        printf '  at <path>          only while the file sits in exactly this directory\n'
+        printf 'outside every root. A file is labelled lines, one key: value per line:\n'
+        printf '  profile: <name>            required: the profile to use\n'
+        printf '  include-subfolders: yes|no  yes, the default, covers every subfolder too\n'
+        printf '  only-in: <subfolder>       only these subfolders, relative to the file\n'
+        printf '  only-valid-at: <path>      only while the file sits in exactly this folder\n'
     fi
 
     case "$_dr_state" in
@@ -3010,9 +3045,9 @@ cmd_trust() {
     fi
     trust_record "$_dt_file"
     if [ -n "$_dp_at" ] && [ "$(phys_dir "$_dp_at")" != "$(phys_dir "$(dirname "$_dt_file")")" ]; then
-        printf 'Note: it says at %s, so where it sits now it is ignored all the same.\n' "$_dp_at"
+        printf 'Note: it is only valid at %s, so where it sits now it is ignored all the same.\n' "$_dp_at"
     fi
-    printf 'Trusted: %s for %s.\n' "$_dp_name" "$(dirfile_reach "$(dirname "$_dt_file")" | sed 's/^this directory/its directory/')"
+    printf 'Trusted: %s for %s.\n' "$_dp_name" "$(dirfile_reach "$(dirname "$_dt_file")" | sed 's/^this folder/its folder/')"
     if ! profile_exists "$_dp_name"; then
         printf "There is no profile '%s' on this machine yet, so it does nothing until there is.\n" "$_dp_name"
     fi
@@ -5839,10 +5874,9 @@ _@SELF@_complete() {
             ;;
         here)
             case "$prev" in
-                --scope) COMPREPLY=( $(compgen -W "here below" -- "$cur") ); return 0 ;;
-                --only)  COMPREPLY=( $(compgen -d -- "$cur") ); return 0 ;;
+                --only-in) COMPREPLY=( $(compgen -d -- "$cur") ); return 0 ;;
             esac
-            COMPREPLY=( $(compgen -W "$(__@SELF@_profiles) --scope --only --at --force --name --remove --explain" -- "$cur") )
+            COMPREPLY=( $(compgen -W "$(__@SELF@_profiles) --no-subfolders --only-in --only-valid-here --force --name --remove --explain" -- "$cur") )
             ;;
         trust|untrust)
             COMPREPLY=( $(compgen -d -- "$cur") )
@@ -5974,9 +6008,9 @@ _@SELF@() {
         here)
             profiles=(${(f)"$(__@SELF@_profiles)"})
             _describe -t profiles 'profile' profiles
-            _arguments '--scope[this directory alone, or everything under it]:scope:(here below)' \
-                '*--only[only this subdirectory]:path:_files -/' \
-                '--at[count only where the file is now]' \
+            _arguments '--no-subfolders[this folder alone, without its subfolders]' \
+                '*--only-in[only this subfolder]:path:_files -/' \
+                '--only-valid-here[valid only where the file is now]' \
                 '--force[replace an existing file]' \
                 '--name[print the profile alone]' \
                 '--remove[delete the file here]' \
@@ -6061,9 +6095,9 @@ complete -c @SELF@ -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c @SELF@ -n '__fish_use_subcommand' -a '(__@SELF@_profiles)' -d Profile
 
 complete -c @SELF@ -n '__fish_seen_subcommand_from run shell env path desktop remove app code idea teams here' -a '(__@SELF@_profiles)' -d Profile
-complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l scope -d 'This directory alone, or everything under it' -a 'here below'
-complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l only -d 'Only this subdirectory' -a '(__fish_complete_directories)'
-complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l at -d 'Count only where the file is now'
+complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l no-subfolders -d 'This folder alone, without its subfolders'
+complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l only-in -d 'Only this subfolder' -a '(__fish_complete_directories)'
+complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l only-valid-here -d 'Valid only where the file is now'
 complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l force -d 'Replace an existing file'
 complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l name -d 'Print the profile alone'
 complete -c @SELF@ -n '__fish_seen_subcommand_from here' -l remove -d 'Delete the file here'
@@ -6318,13 +6352,15 @@ DIRECTORIES
   here                    Which .agpin covers this directory, and why. The
                           lookup walks up through the parents, never down,
                           and the nearest file that covers it wins.
-  here <name> [--scope here|below] [--only PATH]... [--at] [--force]
-                          Write ./.agpin naming a profile, and trust it.
-                          --scope here covers this directory alone; below,
-                          the default, everything under it too. --only
-                          limits it to subdirectories, relative to here.
-                          --at makes it count only where it is, so a copy
-                          elsewhere is ignored.
+  here <name> [--no-subfolders] [--only-in PATH]... [--only-valid-here] [--force]
+                          Write ./.agpin naming a profile, and trust it. It
+                          covers this folder and all its subfolders unless
+                          --no-subfolders. --only-in limits it to subfolders,
+                          relative to here. --only-valid-here makes it count
+                          only where it is, so a copy elsewhere is ignored.
+                          The file is labelled lines anyone can read:
+                            profile: brygga
+                            include-subfolders: yes
   here --name             Print the profile alone, for scripts.
   here --remove           Delete ./.agpin and forget that it was trusted.
   trust [path]            Trust a .agpin, exactly as it is now, after showing
