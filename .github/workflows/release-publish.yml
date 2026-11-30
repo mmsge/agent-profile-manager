@@ -1,0 +1,50 @@
+name: Release on merge
+
+# Merging the "Release X.Y.Z" pull request that release-pr.yml keeps open is
+# the decision to release X.Y.Z. This turns that merge into the manual run of
+# release.yml that already exists, with the version from the merged code, so
+# everything that makes a release trustworthy stays in one place: release.yml
+# checks the version against the script, refuses to re-cut a tag, creates the
+# tag, and builds, signs, verifies and publishes under it.
+#
+# A pull request event from a fork carries a read-only token and could name
+# its own branch release/next, so only a branch in this repository counts.
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.ref == 'release/next' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      # Start release.yml. Nothing else: the tag is created by release.yml's
+      # own tag job, under its own permissions.
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      - name: Start the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -eu
+          version=$(sed -n 's/^AGENT_PROFILE_VERSION="\(.*\)"$/\1/p' bin/agent-profile | head -1)
+          if [ -z "$version" ]; then
+            echo "could not read AGENT_PROFILE_VERSION from the merged code" >&2
+            exit 1
+          fi
+          gh workflow run release.yml --ref "$DEFAULT_BRANCH" -f version="$version"
+          echo "Asked release.yml to release $version from $DEFAULT_BRANCH."
+          echo "Its first run creates the tag v$version; the run it starts under that tag is the release."

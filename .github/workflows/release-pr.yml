@@ -1,0 +1,242 @@
+name: Release pull request
+
+# Keeps one pull request open, "Release X.Y.Z", that would release everything
+# merged since the last tag. Merging it is the decision to release; nothing
+# else here publishes anything. release-publish.yml takes it from the merge.
+#
+# On every push to the default branch, and on demand:
+#
+#   1. list the pull requests merged since the newest v* tag, with their
+#      release labels (release-label.yml makes sure each has exactly one);
+#   2. ask tools/release-plan.sh for the bump those labels add up to, and the
+#      version after the tag at that bump;
+#   3. on the branch release/next, rebuilt from the default branch each time,
+#      set AGENT_PROFILE_VERSION, regenerate the documented examples that
+#      print it, and put the changelog section at the top of CHANGELOG.md;
+#   4. open the pull request, or update the one already open, and ask for a
+#      CI run on it.
+#
+# When everything merged since the tag is release:none, there is nothing to
+# release, and an open release pull request is closed.
+#
+# release/next belongs to this workflow. It is force-pushed on every run, so
+# a commit pushed to it by hand is overwritten on the next merge. To change
+# what a release says, change the labels or titles of the pull requests in it
+# and run this workflow again from the Actions tab.
+on:
+  push:
+    branches: [hovud]
+  workflow_dispatch:
+
+# One at a time, and never cancelled halfway through a force-push. A second
+# merge while this runs waits and then rebuilds the branch from scratch.
+concurrency:
+  group: release-pr
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BRANCH: release/next
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      # Push release/next.
+      contents: write
+      # Open, update and close the release pull request.
+      pull-requests: write
+    outputs:
+      opened: ${{ steps.write.outputs.opened }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Every tag, and the history back to the newest one.
+          fetch-depth: 0
+
+      # The push that merges the release pull request is the release itself:
+      # release-publish.yml is starting the build, and the tag does not exist
+      # yet. Planning now would count from the previous tag and propose the
+      # same version again.
+      - name: Skip the push that merged a release
+        id: skip
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          from=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" --jq '.[0].head.ref // empty' 2>/dev/null || true)
+          if [ "$from" = "$BRANCH" ]; then
+            echo "This push merged $BRANCH; release-publish.yml is releasing it. Nothing to plan."
+            echo "skip=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Gather the pull requests since the last tag
+        id: gather
+        if: steps.skip.outputs.skip != 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          last=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1)
+          if [ -z "$last" ]; then
+            echo "no v* tag to count from. Cut the first release by hand, as" >&2
+            echo "docs/CONTRIBUTING.md describes, and this workflow takes over from it." >&2
+            exit 1
+          fi
+          echo "Counting from $last."
+
+          # A merge commit says "Merge pull request #N from ...", and a squash
+          # merge ends its subject with "(#N)". First parent only, so the
+          # commits inside a merged branch are not read as pull requests.
+          git log --first-parent --format=%s "$last..HEAD" \
+            | sed -n 's/^Merge pull request #\([0-9][0-9]*\) .*/\1/p; s/.*(#\([0-9][0-9]*\))$/\1/p' \
+            | sort -un > "$RUNNER_TEMP/numbers"
+
+          : > "$RUNNER_TEMP/prs.tsv"
+          # shellcheck disable=SC2016  # $ENV.BRANCH is jq's, not the shell's
+          while read -r n; do
+            gh api "repos/$GH_REPO/pulls/$n" \
+              --jq 'select(.head.ref != $ENV.BRANCH) | [(.number|tostring), ([.labels[].name]|join(",")), .title, .html_url] | @tsv' \
+              >> "$RUNNER_TEMP/prs.tsv"
+          done < "$RUNNER_TEMP/numbers"
+          echo "Pull requests merged since $last:"
+          cat "$RUNNER_TEMP/prs.tsv"
+
+          level=$(tools/release-plan.sh level < "$RUNNER_TEMP/prs.tsv")
+          echo "last=$last" >> "$GITHUB_OUTPUT"
+          echo "level=$level" >> "$GITHUB_OUTPUT"
+          if [ "$level" != "none" ]; then
+            version=$(tools/release-plan.sh bump "${last#v}" "$level")
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "Next release: $version ($level)."
+          else
+            echo "Nothing to release: every pull request since $last is release:none."
+          fi
+
+      - name: Close the release pull request when there is nothing to release
+        if: steps.skip.outputs.skip != 'yes' && steps.gather.outputs.level == 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LAST: ${{ steps.gather.outputs.last }}
+        run: |
+          set -eu
+          existing=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh pr close "$existing" --delete-branch \
+              --comment "Everything merged since $LAST is release:none, so there is nothing to release. Closed by release-pr.yml."
+          fi
+
+      - name: Write the release branch and pull request
+        id: write
+        if: steps.skip.outputs.skip != 'yes' && steps.gather.outputs.level != 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.gather.outputs.version }}
+          LEVEL: ${{ steps.gather.outputs.level }}
+          LAST: ${{ steps.gather.outputs.last }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -eu
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null 2>&1; then
+            echo "v$VERSION is already tagged, so a release of it is underway or done." >&2
+            echo "Nothing to propose until that tag is the newest one." >&2
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+
+          sed "s/^AGENT_PROFILE_VERSION=\".*\"$/AGENT_PROFILE_VERSION=\"$VERSION\"/" \
+            bin/agent-profile > "$RUNNER_TEMP/agent-profile"
+          cat "$RUNNER_TEMP/agent-profile" > bin/agent-profile
+          if ! grep -qx "AGENT_PROFILE_VERSION=\"$VERSION\"" bin/agent-profile; then
+            echo "could not set AGENT_PROFILE_VERSION to $VERSION in bin/agent-profile" >&2
+            exit 1
+          fi
+          # The install examples print the version, and CI fails a branch
+          # whose examples disagree with the tool.
+          tools/gen-doc-examples.sh
+
+          tools/release-plan.sh section "$VERSION" "$(date -u +%Y-%m-%d)" \
+            < "$RUNNER_TEMP/prs.tsv" > "$RUNNER_TEMP/section.md"
+          tools/release-plan.sh insert CHANGELOG.md "$RUNNER_TEMP/section.md" > "$RUNNER_TEMP/CHANGELOG.md"
+          cat "$RUNNER_TEMP/CHANGELOG.md" > CHANGELOG.md
+
+          git add -A bin/agent-profile CHANGELOG.md README.md docs
+          git commit -F - <<COMMIT
+          Release $VERSION
+
+          Everything merged since $LAST, as a $LEVEL release. Written by
+          .github/workflows/release-pr.yml from the pull requests' release
+          labels: AGENT_PROFILE_VERSION, the documented examples that print it,
+          and the CHANGELOG.md section.
+          COMMIT
+          git push --force origin "$BRANCH"
+
+          # shellcheck disable=SC2016  # the backticks are Markdown for the pull request
+          {
+            printf 'Merging this releases **%s**, a %s release counted from %s.\n\n' "$VERSION" "$LEVEL" "$LAST"
+            printf 'It sets `AGENT_PROFILE_VERSION`, regenerates the documented examples that print\n'
+            printf 'it, and adds this to `CHANGELOG.md`:\n\n'
+            sed 's/^/> /; s/^> $/>/' "$RUNNER_TEMP/section.md"
+            printf '\n## What merging does\n\n'
+            printf '`release-publish.yml` starts `release.yml` for %s on `%s`, which tags it,\n' "$VERSION" "$DEFAULT_BRANCH"
+            printf 'runs the full test matrix under the tag, builds, signs and verifies the tarball,\n'
+            printf 'publishes the release with this changelog section as its notes, and asks for\n'
+            printf 'the Homebrew formula pull request. Nothing is published until then.\n\n'
+            printf '## Changing it\n\n'
+            printf 'This pull request is rewritten after every merge to `%s`. To change the\n' "$DEFAULT_BRANCH"
+            printf 'version or the changelog, change the release labels or titles of the pull\n'
+            printf 'requests above, then run the Release pull request workflow from the Actions\n'
+            printf 'tab. Commits pushed to `%s` by hand are overwritten.\n\n' "$BRANCH"
+            printf 'A pull request opened with `GITHUB_TOKEN` starts no workflow run, so CI is\n'
+            printf 'asked for by `workflow_dispatch`. If no checks appear, close and reopen this\n'
+            printf 'pull request.\n\n'
+            printf 'Opened by `.github/workflows/release-pr.yml`.\n'
+          } > "$RUNNER_TEMP/body.md"
+
+          title="Release $VERSION"
+          existing=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+            echo "Updated pull request #$existing."
+          elif ! gh pr create \
+              --base "$DEFAULT_BRANCH" \
+              --head "$BRANCH" \
+              --title "$title" \
+              --label release:none \
+              --body-file "$RUNNER_TEMP/body.md"; then
+            echo "Could not open the pull request." >&2
+            echo "If the message above says Actions is not permitted to create pull" >&2
+            echo "requests, turn on Settings > Actions > General > Allow GitHub Actions" >&2
+            echo "to create and approve pull requests." >&2
+            exit 1
+          fi
+          echo "opened=yes" >> "$GITHUB_OUTPUT"
+
+  ci:
+    # As in homebrew-formula.yml: a branch pushed with GITHUB_TOKEN starts no
+    # workflow run, so ask for CI on it by name. Its own job, so the job that
+    # writes the branch never holds the right to start workflows.
+    needs: plan
+    if: needs.plan.outputs.opened == 'yes'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start CI on the release branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          gh workflow run ci.yml --ref "$BRANCH"
+          echo "Asked for a run of ci.yml on $BRANCH."

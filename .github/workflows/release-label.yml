@@ -1,0 +1,33 @@
+name: Release label
+
+# Every pull request says what it does to the next version, by carrying
+# exactly one of release:major, release:minor, release:patch or release:none.
+# release-pr.yml reads those labels to decide the version and to write the
+# changelog, so a pull request without one would either be guessed at or be
+# missing from both. This check fails until the label is there, and runs
+# again whenever a label is added or taken away.
+#
+# The rules, and what each label means, are in tools/release-plan.sh
+# (label-check), so this file and the release pull request cannot disagree.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  label:
+    name: release label
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The labels go in through the environment, never interpolated into the
+      # script: a label name is text anyone with triage access can type.
+      - name: Exactly one release label
+        env:
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          set -eu
+          tools/release-plan.sh label-check "$LABELS"

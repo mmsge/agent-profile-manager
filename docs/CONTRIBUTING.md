@@ -7,7 +7,7 @@ here is needed to use the tool.
 ## Development
 
 ```sh
-tests/run.sh              # 575 tests, no dependencies
+tests/run.sh              # 591 tests, no dependencies
 shellcheck bin/agent-profile tools/*.sh tests/run.sh tests/cases/*.sh
 tools/lint-bash32.sh      # refuse bash 4 constructs
 tests/run.sh 75-ide       # one case file, by any part of its name
@@ -19,7 +19,19 @@ the script resolves comes from `HOME` or an `AGENT_PROFILE_*` variable, and the
 harness redirects all of them into a throwaway tree.
 
 Versioning is semantic. `Z` for fixes, `Y` for backwards-compatible features,
-`X` for breaking changes.
+`X` for breaking changes. Every pull request says which it is by carrying
+exactly one release label, and the `release label` check fails until it does:
+
+| Label | Use it for | Next version |
+| --- | --- | --- |
+| `release:major` | a breaking change: something that worked stops working | `X+1.0.0` |
+| `release:minor` | a new feature, backwards compatible | `X.Y+1.0` |
+| `release:patch` | a fix | `X.Y.Z+1` |
+| `release:none` | nothing a user of the tool sees: docs, CI, tests | unchanged |
+
+The labels decide the next version and the changelog, so set them by what a
+user notices, not by the size of the diff. Never bump `AGENT_PROFILE_VERSION`
+in an ordinary pull request: the release pull request does that.
 
 ## The generators
 
@@ -92,7 +104,55 @@ headings.
 
 ## Cutting a release
 
-Bump `AGENT_PROFILE_VERSION` in `bin/agent-profile`, run
+Releasing is merging one pull request. Everything before it is automatic,
+and everything after it is the release workflow that already existed.
+
+```mermaid
+flowchart TD
+    PR["a pull request merges to hovud,<br/>with one release:* label"] --> RP["release-pr.yml"]
+    RP --> L["reads the labels of everything merged since the newest v* tag"]
+    L -- "all release:none" --> N["nothing to release;<br/>an open release pull request is closed"]
+    L --> V["next version = the tag bumped by the largest label"]
+    V --> B["release/next: AGENT_PROFILE_VERSION set,<br/>examples regenerated, CHANGELOG.md section added"]
+    B --> O["the pull request 'Release X.Y.Z' is opened or updated,<br/>and CI is asked to run on it"]
+    O --> M["a person merges it when it is time to ship"]
+    M --> RPub["release-publish.yml starts release.yml<br/>for X.Y.Z on hovud"]
+    RPub --> RY["release.yml tags, tests, builds, signs, verifies, publishes,<br/>with the CHANGELOG.md section as the release notes"]
+```
+
+**The release pull request.** `.github/workflows/release-pr.yml` keeps one
+pull request open, titled `Release X.Y.Z`, on the branch `release/next`, and
+rewrites it after every merge to `hovud`. It counts from the newest `v*` tag:
+the largest release label among the pull requests merged since then decides
+the bump, and their titles become the new section of
+[`CHANGELOG.md`](../CHANGELOG.md), grouped into breaking changes, features and
+fixes. The decisions are made by `tools/release-plan.sh`, which the suite
+tests; the workflow only fetches and pushes. A pull request merged before
+labels existed, with none, counts as a fix and is listed under "Other
+changes".
+
+To change what a release says, change the labels or titles of the pull
+requests in it, then run the Release pull request workflow from the Actions
+tab. `release/next` belongs to the workflow and is force-pushed on every run,
+so a commit pushed to it by hand is lost.
+
+**Merging it releases.** `.github/workflows/release-publish.yml` sees the
+release pull request merge and starts `release.yml` on `hovud` with the merged
+version, exactly as running it by hand from the Actions tab does. What
+`release.yml` checks and does is below, unchanged; the only addition is that
+the release notes now lead with the version's `CHANGELOG.md` section, and the
+tarball carries `CHANGELOG.md`.
+
+Both workflows open pull requests and start workflows with `GITHUB_TOKEN`,
+which needs Settings, Actions, General, "Allow GitHub Actions to create and
+approve pull requests", the same setting the Homebrew pull request already
+relies on. A pull request opened that way starts no workflow run by itself,
+so the release pull request asks for CI by `workflow_dispatch`; if no checks
+appear on it, close and reopen it.
+
+**By hand.** The two ways below still work and are what the automation
+drives. Use them when the automation cannot run, or to release a version it
+would not propose. Bump `AGENT_PROFILE_VERSION` in `bin/agent-profile`, run
 `tools/gen-doc-examples.sh` because the version appears in the generated
 install examples, and merge that first. Then there are two ways to cut the
 release, and they end in the same place.
