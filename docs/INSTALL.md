@@ -15,13 +15,13 @@ curl -fsSL https://raw.githubusercontent.com/mmsge/agent-profile-manager/hovud/t
 
 ```
 Asking which release is newest...
-Downloading agent-profile-0.11.0.tar.gz
-Checksum matches SHA256SUMS for v0.11.0.
-Signature verified: built by the release workflow, from tag v0.11.0.
-Unpacked v0.11.0 into /Users/alex/.local/share/agent-profile/0.11.0
+Downloading agent-profile-0.12.0.tar.gz
+Checksum matches SHA256SUMS for v0.12.0.
+Signature verified: built by the release workflow, from tag v0.12.0.
+Unpacked v0.12.0 into /Users/alex/.local/share/agent-profile/0.12.0
 
-Installed /Users/alex/.local/bin/agpin -> /Users/alex/.local/share/agent-profile/0.11.0/bin/agent-profile
-Installed /Users/alex/.local/bin/agent-profile -> /Users/alex/.local/share/agent-profile/0.11.0/bin/agent-profile
+Installed /Users/alex/.local/bin/agpin -> /Users/alex/.local/share/agent-profile/0.12.0/bin/agent-profile
+Installed /Users/alex/.local/bin/agent-profile -> /Users/alex/.local/share/agent-profile/0.12.0/bin/agent-profile
 
 WARNING: /Users/alex/.local/bin is not on your PATH, so the command will not be found.
 Add this to your shell rc file:
@@ -65,8 +65,8 @@ curl -fsSL https://raw.githubusercontent.com/mmsge/agent-profile-manager/hovud/t
 
 ```
 Asking which release is newest...
-Downloading agent-profile-0.11.0.tar.gz
-Checksum matches SHA256SUMS for v0.11.0.
+Downloading agent-profile-0.12.0.tar.gz
+Checksum matches SHA256SUMS for v0.12.0.
 
 WARNING: cosign is not installed, so the signature was NOT checked.
          The checksum proves the download is intact. It does not prove
@@ -76,10 +76,10 @@ WARNING: cosign is not installed, so the signature was NOT checked.
          Sigstore signature, which ties the file to the tag and to
          the workflow that built it.
 
-Unpacked v0.11.0 into /Users/alex/.local/share/agent-profile/0.11.0
+Unpacked v0.12.0 into /Users/alex/.local/share/agent-profile/0.12.0
 
-Installed /Users/alex/.local/bin/agpin -> /Users/alex/.local/share/agent-profile/0.11.0/bin/agent-profile
-Installed /Users/alex/.local/bin/agent-profile -> /Users/alex/.local/share/agent-profile/0.11.0/bin/agent-profile
+Installed /Users/alex/.local/bin/agpin -> /Users/alex/.local/share/agent-profile/0.12.0/bin/agent-profile
+Installed /Users/alex/.local/bin/agent-profile -> /Users/alex/.local/share/agent-profile/0.12.0/bin/agent-profile
 
 WARNING: /Users/alex/.local/bin is not on your PATH, so the command will not be found.
 Add this to your shell rc file:
@@ -144,10 +144,10 @@ curl -fsSL https://raw.githubusercontent.com/mmsge/agent-profile-manager/hovud/t
 
 ```
 Asking which release is newest...
-Downloading agent-profile-0.11.0.tar.gz
-Checksum matches SHA256SUMS for v0.11.0.
-Signature verified: built by the release workflow, from tag v0.11.0.
-Unpacked v0.11.0 into /Users/alex/.local/share/agent-profile/0.11.0
+Downloading agent-profile-0.12.0.tar.gz
+Checksum matches SHA256SUMS for v0.12.0.
+Signature verified: built by the release workflow, from tag v0.12.0.
+Unpacked v0.12.0 into /Users/alex/.local/share/agent-profile/0.12.0
 
 Already installed: /Users/alex/.local/bin/agpin
 Already installed: /Users/alex/.local/bin/agent-profile
@@ -316,8 +316,8 @@ agpin version --check
 ```
 
 ```
-installed  0.11.0
-latest     0.11.0
+installed  0.12.0
+latest     0.12.0
 
 agpin is up to date.
 ```
@@ -341,7 +341,7 @@ agpin version
 ```
 
 ```
-agpin 0.11.0
+agpin 0.12.0
 GPL-3.0-or-later
 ```
 <!-- END GENERATED: example version -->

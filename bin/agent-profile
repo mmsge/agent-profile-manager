@@ -87,7 +87,7 @@ if [ "${1:-}" = "which" ] && [ "${2:-}" = "--label" ]; then
     fi
 fi
 
-AGENT_PROFILE_VERSION="0.11.0"
+AGENT_PROFILE_VERSION="0.12.0"
 AGENT_PROFILE_LICENSE="GPL-3.0-or-later"
 
 # The name this was invoked as. Every message names the command the reader
