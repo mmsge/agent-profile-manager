@@ -206,6 +206,22 @@ case_tidy_fetch_sees_a_merge_made_on_the_remote() {
     assert_contains "$out" "tidy --fetch --yes"
 }
 
+case_tidy_shortens_paths_when_home_is_a_symlink() {
+    # On a Mac TMPDIR, and so a fixture HOME, sits under /var, which is a
+    # symlink to /private/var. git reports the physical path; the reader
+    # still expects ~/.
+    tidy_fixture
+    _real="$HOME"
+    _link="$(dirname "$_real")/link-$(basename "$_real")"
+    ln -s "$_real" "$_link"
+    out=$(cd "$_link/w" && HOME="$_link" "$AP" tidy 2>&1)
+    rm -f "$_link"
+    # shellcheck disable=SC2088  # the literal text the tool prints
+    assert_contains "$out" "~/w/cust/app  (default branch main)" || return
+    assert_contains "$out" "discard: git -C ~/w/cust/app branch -D claude/idea" || return
+    assert_not_contains "$out" "$_real"
+}
+
 # ---------------------------------------------------------------------------
 # Doing it
 # ---------------------------------------------------------------------------
@@ -275,6 +291,7 @@ run_case "tidy leaves the worktree you are in"           case_tidy_leaves_the_wo
 run_case "tidy refuses bad arguments"                    case_tidy_refuses_bad_arguments
 run_case "tidy --interactive needs a terminal"           case_tidy_interactive_needs_a_terminal
 run_case "tidy --fetch sees a merge made on the remote"  case_tidy_fetch_sees_a_merge_made_on_the_remote
+run_case "tidy shortens paths when HOME is a symlink"    case_tidy_shortens_paths_when_home_is_a_symlink
 run_case "tidy --yes removes only what is finished"      case_tidy_yes_removes_only_what_is_finished
 run_case "tidy --yes twice has nothing more to do"       case_tidy_yes_twice_has_nothing_more_to_do
 run_case "tidy --interactive asks about each leftover"   case_tidy_interactive_asks_about_each_leftover
