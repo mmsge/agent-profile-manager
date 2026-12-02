@@ -6649,7 +6649,13 @@ tidy_merged() {
         _tm_mb=$(tidy_git "$1" merge-base "$_tm_base" "$2" 2>/dev/null) || continue
         _tm_cherry=$(tidy_git "$1" cherry "$_tm_base" "$2" 2>/dev/null)
         if [ -n "$_tm_cherry" ] && ! printf '%s\n' "$_tm_cherry" | grep -q '^+'; then
-            _tm_how="rebase-merged"
+            # One commit copied across is what a squash merge of a one-commit
+            # branch looks like too, and it is by far the commoner of the two.
+            if [ "$(printf '%s\n' "$_tm_cherry" | grep -c .)" -eq 1 ]; then
+                _tm_how="squash-merged"
+            else
+                _tm_how="rebase-merged"
+            fi
             return 0
         fi
         _tm_id=$(tidy_git "$1" diff --no-ext-diff "$_tm_mb" "$2" 2>/dev/null \
@@ -7134,13 +7140,15 @@ tidy_render() {
             _tr_def="$_tre_a"
             _tr_bases="refs/heads/$_tr_def"
             if [ -n "$_tre_b" ]; then
-                printf '\n%s\n  skipped: %s\n' "$(tidy_rel / "$_tre_repo")" "$_tre_b"
+                [ "$_tre_shown" -eq 0 ] || printf '\n'
+                printf '%s\n  skipped: %s\n' "$(tidy_rel / "$_tre_repo")" "$_tre_b"
                 _tre_shown=$((_tre_shown + 1))
             fi
             continue
         fi
         if [ -z "$_tre_header" ]; then
-            printf '\n%s  (default branch %s)\n' "$(tidy_rel / "$_tre_repo")" "$_tr_def"
+            [ "$_tre_shown" -eq 0 ] || printf '\n'
+            printf '%s  (default branch %s)\n' "$(tidy_rel / "$_tre_repo")" "$_tr_def"
             _tre_header=1
             _tre_shown=$((_tre_shown + 1))
         fi
@@ -7179,7 +7187,7 @@ tidy_render() {
     done < "$_td_plan"
 
     _tre_quiet=$((_td_nrepos - _tre_shown))
-    printf '\n'
+    [ "$_tre_shown" -eq 0 ] || printf '\n'
     if [ "$_tre_quiet" -gt 0 ] && [ "$_tre_shown" -gt 0 ]; then
         printf '%s had nothing to tidy.\n' "$(tidy_plural "$_tre_quiet" "other repository" "other repositories")"
     elif [ "$_tre_shown" -eq 0 ]; then

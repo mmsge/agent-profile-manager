@@ -58,8 +58,8 @@ tidy_fixture() {
 
         # Forked one commit back, so the copy on main is a new commit
         # rather than the same one fast-forwarded.
-        git checkout -q -b claude/rebased main~1; tidy_commit . r
-        git checkout -q main; git cherry-pick claude/rebased >/dev/null 2>&1
+        git checkout -q -b claude/rebased main~1; tidy_commit . r; tidy_commit . r2
+        git checkout -q main; git cherry-pick main~1..claude/rebased >/dev/null 2>&1
 
         git worktree add -q ../app-wip -b claude/wip 2>/dev/null
         printf 'x\n' > ../app-wip/uncommitted

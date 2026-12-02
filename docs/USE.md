@@ -516,6 +516,24 @@ change it, and an optional hook pins the shell as you `cd`.
 [A profile per folder](DIRECTORIES.md) is the full guide: the file, the
 lookup, every command, trust, and recipes.
 
+## Tidying up after agents
+
+Agents leave a worktree and a branch behind for every task. From the folder
+that holds your repositories:
+
+```sh
+cd ~/work
+agpin tidy                  # say what is finished and what is not; change nothing
+agpin tidy --yes            # remove what is finished
+agpin tidy --interactive    # then go through the rest, one at a time
+```
+
+Finished means merged into the default branch, squash and rebase merges
+included, with nothing uncommitted. Everything else is left alone and listed
+with the commands to look at it and to discard it. Remote branches are never
+touched. [Tidying up after agents](TIDY.md) has the rules, the options and
+what it cannot tell.
+
 ## Completions
 
 ```sh
