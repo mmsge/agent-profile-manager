@@ -60,7 +60,7 @@ INSTALLER="$ROOT/tools/install.sh"
 # The files that may carry generated examples. A block anywhere else is not
 # looked for, so a stray marker cannot make this script rewrite a file it
 # was never meant to touch.
-DOC_FILES="README.md docs/SETUP.md docs/USE.md docs/DIRECTORIES.md docs/INSTALL.md docs/DESKTOP.md docs/AUDIT.md docs/TROUBLESHOOTING.md docs/OFFBOARDING.md docs/LIMITS.md docs/CONTRIBUTING.md"
+DOC_FILES="README.md docs/SETUP.md docs/USE.md docs/DIRECTORIES.md docs/INSTALL.md docs/DESKTOP.md docs/AUDIT.md docs/TROUBLESHOOTING.md docs/OFFBOARDING.md docs/LIMITS.md docs/CONTRIBUTING.md docs/TIDY.md"
 
 # The user and the paths every example is rewritten to. The throwaway HOME
 # becomes DOC_HOME, and a checkout the installer links to becomes DOC_SRC.
@@ -961,6 +961,79 @@ ex_err_unknown_command() {
     two_profiles
     SHOWN='agpin dotcor'
     agpin dotcor
+}
+
+# fixture_git <dir> <git args...>: git for building a fixture repository,
+# with an identity and with nothing from this machine's git configuration.
+fixture_git() {
+    _fg_dir="$1"; shift
+    env -i HOME="$H" PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" GIT_CONFIG_NOSYSTEM=1 \
+        GIT_AUTHOR_NAME=alex GIT_AUTHOR_EMAIL=alex@example.invalid \
+        GIT_COMMITTER_NAME=alex GIT_COMMITTER_EMAIL=alex@example.invalid \
+        git -C "$_fg_dir" "$@" >/dev/null 2>&1
+}
+
+# fixture_commit <dir> <file>: one commit adding a file.
+fixture_commit() {
+    printf '%s\n' "$2" > "$1/$2"
+    fixture_git "$1" add "$2"
+    fixture_git "$1" commit -q -m "$2"
+}
+
+# agent_mess: two customer repositories after a few weeks of agents. brygga's
+# api has finished work to clear and two things that are not finished;
+# havnelab's web is already tidy.
+agent_mess() {
+    R="$H/work/brygga/api"
+    mkdir -p "$R" "$H/work/havnelab/web"
+    fixture_git "$R" init -q
+    fixture_git "$R" checkout -q -b main
+    fixture_commit "$R" README
+    for _am in fix-login add-export; do
+        fixture_git "$R" worktree add -q ".claude/worktrees/$_am" -b "claude/$_am"
+        fixture_commit "$R/.claude/worktrees/$_am" "$_am"
+        fixture_git "$R" merge -q --squash "claude/$_am"
+        fixture_git "$R" commit -q -m "$_am (#1)"
+    done
+    fixture_git "$R" checkout -q -b claude/bump-deps
+    fixture_commit "$R" deps
+    fixture_git "$R" checkout -q main
+    fixture_git "$R" merge -q --no-ff claude/bump-deps -m "bump-deps (#2)"
+    fixture_git "$R" worktree add -q .claude/worktrees/old-spike -b claude/old-spike
+    rm -rf "$R/.claude/worktrees/old-spike"
+    fixture_git "$R" worktree add -q .claude/worktrees/retry-queue -b claude/retry-queue
+    printf 'half done\n' > "$R/.claude/worktrees/retry-queue/queue.ts"
+    fixture_git "$R" branch claude/try-cache
+    fixture_git "$R" checkout -q claude/try-cache
+    fixture_commit "$R" cache
+    fixture_commit "$R" cache-2
+    fixture_git "$R" checkout -q main
+    fixture_git "$H/work/havnelab/web" init -q
+    fixture_git "$H/work/havnelab/web" checkout -q -b main
+    fixture_commit "$H/work/havnelab/web" README
+}
+
+scenario tidy
+ex_tidy() {
+    agent_mess
+    SHOWN='cd ~/work
+agpin tidy'
+    (cd "$H/work" && agpin tidy)
+}
+
+scenario tidy-yes
+ex_tidy_yes() {
+    agent_mess
+    SHOWN='agpin tidy --yes'
+    (cd "$H/work" && agpin tidy --yes)
+}
+
+scenario tidy-again
+ex_tidy_again() {
+    agent_mess
+    (cd "$H/work" && quiet tidy --yes)
+    SHOWN='agpin tidy'
+    (cd "$H/work" && agpin tidy)
 }
 
 # ---------------------------------------------------------------------------

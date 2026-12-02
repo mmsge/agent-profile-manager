@@ -241,6 +241,7 @@ optional hook pins the shell as you `cd`; see
 | [The audit](docs/AUDIT.md) | Anyone who has to prove the separation holds. The rules, what each one reads, the JSON document, `verify`, the leak test and the exit codes. |
 | [What this does not protect against](docs/LIMITS.md) | A security-minded reader. Every gap that is still open, one honest paragraph each, and three things that are not what they look like. |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Anyone looking at a message. Every refusal and error the tool prints, with the cause and the fix. |
+| [Tidying up after agents](docs/TIDY.md) | Anyone whose agents leave worktrees and branches behind. What `tidy` removes, what it leaves alone, and going through the rest. |
 | [When an engagement ends](docs/OFFBOARDING.md) | Anyone retiring a profile. `remove`, `--purge`, what is never deleted for you, and the audit to hand over. |
 | [Contributing](docs/CONTRIBUTING.md) | Anyone changing the tool. The tests, the three generators, CI, versioning and cutting a release. |
 | [Design notes](docs/DESIGN.md) | The essays: why nothing is shared, a prompt that cannot lie, the audit rule by rule, one stream and two renderings, and what is deliberately not built. |

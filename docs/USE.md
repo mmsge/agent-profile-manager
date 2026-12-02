@@ -131,6 +131,22 @@ DIRECTORIES
                           It only ever removes a pin it made. Add to your rc
                           file: eval "$(agpin autopin)"
 
+HOUSEKEEPING
+  tidy [PATH] [--depth N] [--fetch] [--yes] [--interactive]
+                          Find every git repository under PATH (this folder
+                          by default, N folders deep, 3 unless given) and
+                          clear out the worktrees and branches agents leave
+                          behind. Only what is finished goes: merged into the
+                          default branch, squash and rebase merges included,
+                          with nothing uncommitted, plus worktree records
+                          whose folder is gone. Without --yes it only says
+                          what it would do. Everything else is left alone and
+                          listed with the commands to look at it and to
+                          discard it; --interactive goes through those one at
+                          a time and asks. --fetch runs git fetch --prune
+                          first, so "merged" means merged on the remote now.
+                          Remote branches are never touched.
+
 IDEs
   code <name> [path] [--app NAME] [--new-instance]
                           Launch VS Code pinned to a profile, opening PATH if
@@ -499,6 +515,24 @@ refused rather than guessed between. `agpin dir set`, `dir add` and `dir edit`
 change it, and an optional hook pins the shell as you `cd`.
 [A profile per folder](DIRECTORIES.md) is the full guide: the file, the
 lookup, every command, trust, and recipes.
+
+## Tidying up after agents
+
+Agents leave a worktree and a branch behind for every task. From the folder
+that holds your repositories:
+
+```sh
+cd ~/work
+agpin tidy                  # say what is finished and what is not; change nothing
+agpin tidy --yes            # remove what is finished
+agpin tidy --interactive    # then go through the rest, one at a time
+```
+
+Finished means merged into the default branch, squash and rebase merges
+included, with nothing uncommitted. Everything else is left alone and listed
+with the commands to look at it and to discard it. Remote branches are never
+touched. [Tidying up after agents](TIDY.md) has the rules, the options and
+what it cannot tell.
 
 ## Completions
 

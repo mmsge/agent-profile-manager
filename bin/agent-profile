@@ -6141,7 +6141,7 @@ _@SELF@_complete() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cmds="new list ls remove run shell env path which teams dir autopin guard shellrc desktop code idea app doctor verify explain completion version help"
+    cmds="new list ls remove run shell env path which teams dir autopin guard shellrc desktop code idea app doctor verify explain tidy completion version help"
 
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$cmds $(__@SELF@_profiles)" -- "$cur") )
@@ -6245,6 +6245,12 @@ _@SELF@_complete() {
         verify)
             COMPREPLY=( $(compgen -W "--json --quiet --explain" -- "$cur") )
             ;;
+        tidy)
+            case "$prev" in
+                --depth) return 0 ;;
+            esac
+            COMPREPLY=( $(compgen -W "--depth --fetch --yes --interactive" -- "$cur") $(compgen -d -- "$cur") )
+            ;;
         version)
             COMPREPLY=( $(compgen -W "--check" -- "$cur") )
             ;;
@@ -6292,6 +6298,7 @@ _@SELF@() {
         'doctor:audit that the isolation holds'
         'verify:re-check the assumptions this tool rests on'
         'explain:explain the scheme'
+        'tidy:clear out finished worktrees and branches'
         'completion:print a shell completion script'
         'version:print the version'
         'help:show help'
@@ -6419,6 +6426,13 @@ _@SELF@() {
                 '--quiet[print nothing when every assumption holds]' \
                 '--explain[no additional effect today]'
             ;;
+        tidy)
+            _arguments '--depth[how many folders deep to look]:depth:' \
+                '--fetch[fetch --prune each repository first]' \
+                '--yes[do it, rather than only saying what it would do]' \
+                '--interactive[go through what is left alone, one at a time]' \
+                '*:folder:_files -/'
+            ;;
         version)
             _arguments '--check[compare against the newest release]'
             ;;
@@ -6465,6 +6479,7 @@ complete -c @SELF@ -n '__fish_use_subcommand' -a app -d 'Build the Dock launcher
 complete -c @SELF@ -n '__fish_use_subcommand' -a doctor -d 'Audit that the isolation holds'
 complete -c @SELF@ -n '__fish_use_subcommand' -a verify -d 'Re-check the assumptions this tool rests on'
 complete -c @SELF@ -n '__fish_use_subcommand' -a explain -d 'Explain the scheme'
+complete -c @SELF@ -n '__fish_use_subcommand' -a tidy -d 'Clear out finished worktrees and branches'
 complete -c @SELF@ -n '__fish_use_subcommand' -a completion -d 'Print a shell completion script'
 complete -c @SELF@ -n '__fish_use_subcommand' -a version -d 'Print the version'
 complete -c @SELF@ -n '__fish_use_subcommand' -a help -d 'Show help'
@@ -6503,8 +6518,738 @@ complete -c @SELF@ -n '__fish_seen_subcommand_from doctor' -l report -d 'Write a
 complete -c @SELF@ -n '__fish_seen_subcommand_from doctor verify' -l quiet -d 'Print nothing on a clean run'
 complete -c @SELF@ -n '__fish_seen_subcommand_from doctor verify' -l explain -d 'No additional effect: findings always print in full'
 complete -c @SELF@ -n '__fish_seen_subcommand_from version' -l check -d 'Compare against the newest release'
+complete -c @SELF@ -n '__fish_seen_subcommand_from tidy' -a '(__fish_complete_directories)'
+complete -c @SELF@ -n '__fish_seen_subcommand_from tidy' -l depth -d 'How many folders deep to look' -x
+complete -c @SELF@ -n '__fish_seen_subcommand_from tidy' -l fetch -d 'Fetch --prune each repository first'
+complete -c @SELF@ -n '__fish_seen_subcommand_from tidy' -l yes -s y -d 'Do it, rather than only saying what it would do'
+complete -c @SELF@ -n '__fish_seen_subcommand_from tidy' -l interactive -s i -d 'Go through what is left alone, one at a time'
 complete -c @SELF@ -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
 FISHCOMP
+}
+
+# ---------------------------------------------------------------------------
+# tidy: the worktrees and branches agents leave behind
+#
+# An agent that works in parallel makes a worktree and a branch per task, and
+# almost never removes either once the pull request merges. After a few weeks
+# a folder of customer repositories holds hundreds of them. tidy walks down
+# from a directory, finds every git repository, and sorts what it finds into
+# two piles:
+#
+#   finished  merged into the default branch (including squash and rebase
+#             merges), with nothing uncommitted, or a worktree record whose
+#             directory is already gone
+#   left      everything else: uncommitted changes, commits that exist
+#             nowhere else, a locked worktree, the one you are standing in
+#
+# Only the first pile is ever deleted without a question, and only with
+# --yes. The second is reported with the commands that finish each item by
+# hand, or walked through one item at a time with --interactive.
+#
+# Nothing here reads or writes a config root, and nothing is pushed: remote
+# branches are never touched. With --fetch the one network call is git's own
+# fetch --prune, so "merged" is judged against what the remote says now.
+# ---------------------------------------------------------------------------
+
+TIDY_USAGE="Try: $SELF tidy [PATH] [--depth N] [--fetch] [--yes] [--interactive]"
+
+# The names tried, in order, when a repository has no origin/HEAD to say
+# which branch is its default. hovud is here because this project uses it.
+TIDY_DEFAULT_CANDIDATES="main master hovud trunk"
+
+# The field separator inside a plan. Not a tab: read treats a tab as white
+# space and folds two in a row into one, which would drop an empty field,
+# and a detached worktree has an empty branch.
+TIDY_SEP=$(printf '\037')
+
+# tidy_q <word>: quote a word for a command line the reader will paste, only
+# when it needs it, so the common case stays readable.
+tidy_q() {
+    _tq="$1"
+    _tq_home=""
+    if tidy_under_home "$_tq"; then
+        # shellcheck disable=SC2088  # a literal tilde, for the reader's shell to expand
+        _tq_home="~/"
+        _tq="$_tuh_rest"
+    fi
+    case "$_tq" in
+        ''|*[!A-Za-z0-9_./@%+=:,-]*) printf '%s%s' "$_tq_home" "$(shell_quote "$_tq")" ;;
+        *) printf '%s%s' "$_tq_home" "$_tq" ;;
+    esac
+}
+
+# tidy_git <repo> <args...>: git in a repository, with nothing from the
+# reader's own configuration able to change what the output looks like.
+tidy_git() {
+    _tg_repo="$1"; shift
+    GIT_PAGER=cat GIT_TERMINAL_PROMPT=0 git -C "$_tg_repo" -c color.ui=never "$@"
+}
+
+# tidy_find_repos <dir> <depth>: every repository at or under dir, one per
+# line. A repository is a directory with a .git directory in it. A .git file
+# is a linked worktree or a submodule, which belongs to a repository found
+# elsewhere, so it is not counted twice. Nothing below a .git is walked, and
+# neither is anything below node_modules or ~/Library.
+tidy_find_repos() {
+    find "$1" -maxdepth "$(($2 + 1))" \
+        \( -name node_modules -o -name Library -o -name .Trash \) -prune \
+        -o -name .git -type d -print -prune 2>/dev/null \
+        | sed 's|/\.git$||' | LC_ALL=C sort
+}
+
+# tidy_enclosing_repo <dir>: the main working tree of the repository dir is
+# inside, if any, so tidy run from deep inside a repository, or from one of
+# its linked worktrees, still finds it.
+tidy_enclosing_repo() {
+    _ter=$(tidy_git "$1" rev-parse --git-common-dir 2>/dev/null) || return 1
+    case "$_ter" in
+        /*) ;;
+        *) _ter="$1/$_ter" ;;
+    esac
+    _ter=$(cd "$_ter" 2>/dev/null && pwd -P) || return 1
+    case "$_ter" in
+        */.git) printf '%s\n' "${_ter%/.git}" ;;
+        *) return 1 ;;
+    esac
+}
+
+# tidy_default_branch <repo>: the default branch's name, from origin/HEAD,
+# or else the first candidate that exists locally.
+tidy_default_branch() {
+    _tdb=$(tidy_git "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)
+    if [ -n "$_tdb" ]; then
+        printf '%s\n' "${_tdb#origin/}"
+        return 0
+    fi
+    for _tdb in $TIDY_DEFAULT_CANDIDATES; do
+        if tidy_git "$1" show-ref --verify --quiet "refs/heads/$_tdb"; then
+            printf '%s\n' "$_tdb"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# tidy_merged <repo> <commit>: is everything on commit already in the default
+# branch? Uses $_tr_bases (the local and remote-tracking default branch that
+# exist). Sets _tm_how to the word for how it got there.
+#
+# Three ways, cheapest first. An ancestor is an ordinary merge. Every commit
+# having a patch-equivalent on the base is a rebase merge. The branch's whole
+# diff from where it forked matching one commit on the base is a squash
+# merge, which is what most agent pull requests become. All three only read.
+tidy_merged() {
+    _tm_how=""
+    for _tm_base in $_tr_bases; do
+        if tidy_git "$1" merge-base --is-ancestor "$2" "$_tm_base" 2>/dev/null; then
+            _tm_how="merged"
+            return 0
+        fi
+    done
+    for _tm_base in $_tr_bases; do
+        _tm_mb=$(tidy_git "$1" merge-base "$_tm_base" "$2" 2>/dev/null) || continue
+        _tm_cherry=$(tidy_git "$1" cherry "$_tm_base" "$2" 2>/dev/null)
+        if [ -n "$_tm_cherry" ] && ! printf '%s\n' "$_tm_cherry" | grep -q '^+'; then
+            # One commit copied across is what a squash merge of a one-commit
+            # branch looks like too, and it is by far the commoner of the two.
+            if [ "$(printf '%s\n' "$_tm_cherry" | grep -c .)" -eq 1 ]; then
+                _tm_how="squash-merged"
+            else
+                _tm_how="rebase-merged"
+            fi
+            return 0
+        fi
+        _tm_id=$(tidy_git "$1" diff --no-ext-diff "$_tm_mb" "$2" 2>/dev/null \
+            | git patch-id --stable 2>/dev/null | cut -d' ' -f1)
+        [ -n "$_tm_id" ] || continue
+        if tidy_git "$1" log -p --no-ext-diff --no-merges "$_tm_mb..$_tm_base" 2>/dev/null \
+            | git patch-id --stable 2>/dev/null | cut -d' ' -f1 | grep -qx "$_tm_id"; then
+            _tm_how="squash-merged"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# tidy_ahead <repo> <commit>: how many commits on commit the default branch
+# does not have, counted against the first base.
+tidy_ahead() {
+    tidy_git "$1" rev-list --count "${_tr_bases%% *}..$2" 2>/dev/null || printf '?\n'
+}
+
+# tidy_plural <n> <word> [plural]: "1 commit", "2 commits".
+tidy_plural() {
+    if [ "$1" = "1" ]; then printf '1 %s' "$2"; else printf '%s %s' "$1" "${3:-${2}s}"; fi
+}
+
+# tidy_plan_repo <repo>: append this repository's plan to $_td_plan, one
+# tab-separated record per line:
+#
+#   repo     <repo> <default branch or empty> <why skipped, or empty>
+#   prune    <repo> <count>
+#   rm_wt    <repo> <path> <branch or empty> <how merged>
+#   del_br   <repo> <branch> <how merged>
+#   left_wt  <repo> <path> <branch or empty> <why> <commits ahead> <dirty> <locked> <here>
+#   left_br  <repo> <branch> <why> <commits ahead>
+tidy_plan_repo() {
+    _tr_repo="$1"
+    _tr_def=""
+    _tr_bases=""
+
+    if [ -n "$_td_fetch" ] && tidy_git "$_tr_repo" remote get-url origin >/dev/null 2>&1; then
+        if ! tidy_git "$_tr_repo" fetch --prune --quiet origin >/dev/null 2>&1; then
+            printf 'repo\t%s\t\tfetch from origin failed, so nothing was judged against a stale view\n' "$_tr_repo" \
+                | tr '\t' "$TIDY_SEP" >> "$_td_plan"
+            return 0
+        fi
+    fi
+
+    if ! _tr_def=$(tidy_default_branch "$_tr_repo"); then
+        printf 'repo\t%s\t\tno default branch found: no origin/HEAD, and none of %s\n' \
+            "$_tr_repo" "$TIDY_DEFAULT_CANDIDATES" | tr '\t' "$TIDY_SEP" >> "$_td_plan"
+        return 0
+    fi
+    tidy_git "$_tr_repo" show-ref --verify --quiet "refs/heads/$_tr_def" \
+        && _tr_bases="refs/heads/$_tr_def"
+    tidy_git "$_tr_repo" show-ref --verify --quiet "refs/remotes/origin/$_tr_def" \
+        && _tr_bases="${_tr_bases:+$_tr_bases }refs/remotes/origin/$_tr_def"
+    if [ -z "$_tr_bases" ]; then
+        printf 'repo\t%s\t\tthe default branch %s exists neither here nor on origin\n' \
+            "$_tr_repo" "$_tr_def" | tr '\t' "$TIDY_SEP" >> "$_td_plan"
+        return 0
+    fi
+    printf 'repo\t%s\t%s\t\n' "$_tr_repo" "$_tr_def" | tr '\t' "$TIDY_SEP" >> "$_td_plan"
+
+    # Worktree records whose directory has gone. git's own dry run is the
+    # authority on which those are; each one it would remove is one line.
+    _tr_stale=$(tidy_git "$_tr_repo" worktree prune --dry-run -v 2>&1 | grep -c '^Removing ')
+    [ "$_tr_stale" -eq 0 ] || printf 'prune\t%s\t%s\n' "$_tr_repo" "$_tr_stale" | tr '\t' "$TIDY_SEP" >> "$_td_plan"
+
+    # Every worktree, as path, head, branch, locked, prunable. The first is
+    # the main working tree, which is never removed. Branches checked out in
+    # a worktree that stays are kept in $_tr_busy so the branch pass below
+    # leaves them alone: git refuses to delete them anyway.
+    _tr_busy="$_tr_def"
+    _tr_wts=$(tidy_git "$_tr_repo" worktree list --porcelain 2>/dev/null | awk '
+        function out() { if (p != "") printf "%s\037%s\037%s\037%s\037%s\n", p, h, b, l, pr; p = "" }
+        /^worktree / { out(); p = substr($0, 10); h = ""; b = ""; l = ""; pr = "" }
+        /^HEAD /     { h = $2 }
+        /^branch /   { b = substr($0, 8); sub(/^refs\/heads\//, "", b) }
+        /^locked/    { l = "locked" }
+        /^prunable/  { pr = "prunable" }
+        END          { out() }')
+    _tr_n=0
+    while IFS="$TIDY_SEP" read -r _tw_path _tw_head _tw_branch _tw_locked _tw_prunable; do
+        [ -n "$_tw_path" ] || continue
+        _tr_n=$((_tr_n + 1))
+        if [ "$_tr_n" -eq 1 ]; then
+            [ -z "$_tw_branch" ] || _tr_busy="$_tr_busy
+$_tw_branch"
+            continue
+        fi
+        # Already counted by the prune line above.
+        [ -z "$_tw_prunable" ] || continue
+
+        _tw_here=""
+        _tw_phys=$(cd "$_tw_path" 2>/dev/null && pwd -P) || _tw_phys="$_tw_path"
+        case "$_td_here/" in
+            "$_tw_phys"/*) _tw_here="here" ;;
+        esac
+        _tw_dirty=$(tidy_git "$_tw_path" status --porcelain --untracked-files=normal 2>/dev/null | wc -l | tr -d ' ')
+        _tw_commit=${_tw_head:-HEAD}
+
+        # The branch is handled here whichever pile the worktree lands in, so
+        # the branch pass below skips it rather than listing it twice.
+        [ -z "$_tw_branch" ] || _tr_busy="$_tr_busy
+$_tw_branch"
+
+        _tw_ahead=0
+        if tidy_merged "$_tr_repo" "$_tw_commit"; then
+            if [ -z "$_tw_locked" ] && [ -z "$_tw_here" ] && [ "$_tw_dirty" = "0" ]; then
+                printf 'rm_wt\t%s\t%s\t%s\t%s\n' "$_tr_repo" "$_tw_path" "$_tw_branch" "$_tm_how" \
+                    | tr '\t' "$TIDY_SEP" >> "$_td_plan"
+                continue
+            fi
+        else
+            _tw_ahead=$(tidy_ahead "$_tr_repo" "$_tw_commit")
+        fi
+        _tw_why=""
+        [ "$_tw_dirty" = "0" ] || _tw_why="$(tidy_plural "$_tw_dirty" "uncommitted change")"
+        [ "$_tw_ahead" = "0" ] || _tw_why="${_tw_why:+$_tw_why, }$(tidy_plural "$_tw_ahead" commit) not on $_tr_def"
+        [ -z "$_tw_locked" ] || _tw_why="${_tw_why:+$_tw_why, }locked"
+        [ -z "$_tw_here" ] || _tw_why="${_tw_why:+$_tw_why, }you are in it"
+        printf 'left_wt\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_tr_repo" "$_tw_path" "$_tw_branch" \
+            "$_tw_why" "$_tw_ahead" "$_tw_dirty" "$_tw_locked" "$_tw_here" | tr '\t' "$TIDY_SEP" >> "$_td_plan.left"
+    done <<EOF
+$_tr_wts
+EOF
+
+    # Branches with no worktree. Merged ones go; the rest are left, with
+    # what the remote knows about them, which is most of what decides it.
+    _tr_branches=$(tidy_git "$_tr_repo" for-each-ref \
+        --format='%(refname)%1f%(upstream:short)%1f%(upstream:track)' refs/heads 2>/dev/null)
+    while IFS="$TIDY_SEP" read -r _tb_name _tb_up _tb_track; do
+        [ -n "$_tb_name" ] || continue
+        _tb_name=${_tb_name#refs/heads/}
+        printf '%s\n' "$_tr_busy" | grep -qxF "$_tb_name" && continue
+        if tidy_merged "$_tr_repo" "refs/heads/$_tb_name"; then
+            printf 'del_br\t%s\t%s\t%s\n' "$_tr_repo" "$_tb_name" "$_tm_how" | tr '\t' "$TIDY_SEP" >> "$_td_plan"
+            continue
+        fi
+        _tb_ahead=$(tidy_ahead "$_tr_repo" "refs/heads/$_tb_name")
+        _tb_why="$(tidy_plural "$_tb_ahead" commit) not on $_tr_def"
+        case "$_tb_track" in
+            *gone*) _tb_why="$_tb_why, its remote branch is gone" ;;
+            *ahead*) _tb_why="$_tb_why, some not pushed" ;;
+            *)
+                if [ -n "$_tb_up" ]; then
+                    _tb_why="$_tb_why, all pushed"
+                elif tidy_git "$_tr_repo" show-ref --verify --quiet "refs/remotes/origin/$_tb_name"; then
+                    _tb_why="$_tb_why, on origin but not tracked"
+                else
+                    _tb_why="$_tb_why, never pushed"
+                fi
+                ;;
+        esac
+        printf 'left_br\t%s\t%s\t%s\t%s\n' "$_tr_repo" "$_tb_name" "$_tb_why" "$_tb_ahead" | tr '\t' "$TIDY_SEP" >> "$_td_plan.left"
+    done <<EOF
+$_tr_branches
+EOF
+
+    # Leftovers go after the finished items, so each repository reads as
+    # "this goes" and then "this stays".
+    if [ -f "$_td_plan.left" ]; then
+        cat "$_td_plan.left" >> "$_td_plan"
+        rm -f "$_td_plan.left"
+    fi
+}
+
+# tidy_rel <repo> <path>: a worktree path as the reader thinks of it,
+# relative to its repository when it is inside it.
+tidy_rel() {
+    case "$2" in
+        "$1"/*) printf '%s' "${2#"$1"/}"; return 0 ;;
+    esac
+    if [ "$1" != "/" ] && [ -n "${1%/*}" ]; then
+        case "$2" in
+            "${1%/*}"/*) printf '../%s' "${2#"${1%/*}"/}"; return 0 ;;
+        esac
+    fi
+    if tidy_under_home "$2"; then
+        # shellcheck disable=SC2088  # shown to the reader, not expanded
+        printf '~/%s' "$_tuh_rest"
+    else
+        printf '%s' "$2"
+    fi
+}
+
+# tidy_under_home <path>: true when path is inside HOME, leaving the rest of
+# it in _tuh_rest. git and pwd -P report physical paths, and on a Mac HOME
+# can sit behind a symlink (/var is /private/var), so both spellings count.
+tidy_under_home() {
+    [ -n "${_td_phome:-}" ] || _td_phome=$(cd "$HOME" 2>/dev/null && pwd -P) || _td_phome="$HOME"
+    for _tuh_h in "$HOME" "$_td_phome"; do
+        case "$1" in
+            "$_tuh_h"/*) _tuh_rest="${1#"$_tuh_h"/}"; return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# tidy_look <kind> <repo> <path or branch> <branch> <ahead> <dirty>: the
+# commands that show what a leftover holds, one per line.
+tidy_look() {
+    if [ "$1" = "left_wt" ]; then
+        [ "$6" = "0" ] || printf 'git -C %s status\n' "$(tidy_q "$3")"
+        if [ "$5" != "0" ]; then
+            if [ -n "$4" ]; then
+                printf 'git -C %s log --oneline %s..%s\n' "$(tidy_q "$2")" "$_tr_def" "$(tidy_q "$4")"
+            else
+                printf 'git -C %s log --oneline %s..HEAD\n' "$(tidy_q "$3")" "$_tr_def"
+            fi
+        fi
+    else
+        printf 'git -C %s log --oneline %s..%s\n' "$(tidy_q "$2")" "$_tr_def" "$(tidy_q "$3")"
+    fi
+}
+
+# tidy_discard <kind> <repo> <path or branch> <branch> <locked>: the
+# command that throws a leftover away, losing what it holds.
+tidy_discard() {
+    _tdc_r=$(tidy_q "$2")
+    if [ "$1" = "left_wt" ]; then
+        _tdc=""
+        [ -z "$5" ] || _tdc="git -C $_tdc_r worktree unlock $(tidy_q "$3") && "
+        _tdc="${_tdc}git -C $_tdc_r worktree remove --force $(tidy_q "$3")"
+        [ -z "$4" ] || _tdc="$_tdc && git -C $_tdc_r branch -D $(tidy_q "$4")"
+        printf '%s\n' "$_tdc"
+    else
+        printf 'git -C %s branch -D %s\n' "$_tdc_r" "$(tidy_q "$3")"
+    fi
+}
+
+# tidy_apply <kind> <repo> <a> <b>: carry out one finished item. Prints
+# what happened, and returns non-zero when git refused.
+tidy_apply() {
+    case "$1" in
+        prune)
+            if _ta_err=$(tidy_git "$2" worktree prune 2>&1); then
+                printf '  pruned     %s\n' "$(tidy_plural "$3" "stale worktree record")"
+                return 0
+            fi
+            ;;
+        rm_wt)
+            if _ta_err=$(tidy_git "$2" worktree remove "$3" 2>&1); then
+                printf '  removed    worktree %s\n' "$(tidy_rel "$2" "$3")"
+                [ -n "$4" ] || return 0
+                if _ta_err=$(tidy_git "$2" branch -D "$4" 2>&1); then
+                    printf '  deleted    branch %s\n' "$4"
+                    return 0
+                fi
+                printf '  FAILED     to delete branch %s: %s\n' "$4" "$_ta_err"
+                return 1
+            fi
+            ;;
+        del_br)
+            if _ta_err=$(tidy_git "$2" branch -D "$3" 2>&1); then
+                printf '  deleted    branch %s\n' "$3"
+                return 0
+            fi
+            ;;
+    esac
+    printf '  FAILED     %s %s: %s\n' "$1" "$3" "$_ta_err"
+    return 1
+}
+
+# tidy_walk_one <kind> <repo> <a> <b> <why> <ahead> <dirty> <locked> <here>:
+# the interactive question for one leftover. Shows what it holds, then asks.
+tidy_walk_one() {
+    _tw1_kind="$1"; _tw1_repo="$2"; _tw1_a="$3"; _tw1_b="$4"; _tw1_why="$5"
+    _tw1_ahead="$6"; _tw1_dirty="$7"; _tw1_locked="$8"; _tw1_here="$9"
+
+    printf '\n' >&2
+    if [ "$_tw1_kind" = "left_wt" ]; then
+        printf '%s: worktree %s%s\n' "$(tidy_rel / "$_tw1_repo")" "$(tidy_rel "$_tw1_repo" "$_tw1_a")" \
+            "${_tw1_b:+ ($_tw1_b)}" >&2
+    else
+        printf '%s: branch %s\n' "$(tidy_rel / "$_tw1_repo")" "$_tw1_a" >&2
+    fi
+    printf '  %s\n' "$_tw1_why" >&2
+
+    if [ -n "$_tw1_here" ]; then
+        printf '  Skipped: you are in it. cd out of it and run tidy again.\n' >&2
+        return 0
+    fi
+
+    if [ "$_tw1_kind" = "left_wt" ] && [ "$_tw1_dirty" != "0" ]; then
+        tidy_git "$_tw1_a" status --short --untracked-files=normal 2>/dev/null \
+            | head -10 | sed 's/^/    /' >&2
+        [ "$_tw1_dirty" -le 10 ] || printf '    ... and %s more\n' "$((_tw1_dirty - 10))" >&2
+    fi
+    if [ "$_tw1_ahead" != "0" ]; then
+        if [ "$_tw1_kind" = "left_wt" ]; then
+            _tw1_ref=${_tw1_b:-HEAD}
+            _tw1_at="$_tw1_a"
+        else
+            _tw1_ref="$_tw1_a"
+            _tw1_at="$_tw1_repo"
+        fi
+        [ "$_tw1_ref" = "HEAD" ] || _tw1_ref="refs/heads/$_tw1_ref"
+        tidy_git "$_tw1_at" log --oneline --no-decorate "${_tr_bases%% *}..$_tw1_ref" 2>/dev/null \
+            | head -10 | sed 's/^/    /' >&2
+        case "$_tw1_ahead" in
+            *[!0-9]*) ;;
+            *) [ "$_tw1_ahead" -le 10 ] || printf '    ... and %s more\n' "$((_tw1_ahead - 10))" >&2 ;;
+        esac
+    fi
+
+    _tw1_lose=""
+    [ "$_tw1_dirty" = "0" ] || _tw1_lose="$(tidy_plural "$_tw1_dirty" "uncommitted change")"
+    [ "$_tw1_ahead" = "0" ] || _tw1_lose="${_tw1_lose:+$_tw1_lose and }$(tidy_plural "$_tw1_ahead" commit)"
+    [ -n "$_tw1_lose" ] || _tw1_lose="nothing that is not elsewhere"
+    case "$_tw1_why" in
+        *"all pushed"*|*"on origin"*) _tw1_lose="$_tw1_lose locally; the copy on origin stays" ;;
+    esac
+
+    _tw1_choice=$(ask_choice "What now?" "Keep it" "Delete it, losing $_tw1_lose" "Stop going through these") || {
+        printf '  Kept.\n' >&2
+        return 0
+    }
+    case "$_tw1_choice" in
+        "Keep it") printf '  Kept.\n' >&2; return 0 ;;
+        Stop*) return 2 ;;
+    esac
+
+    if [ "$_tw1_kind" = "left_wt" ]; then
+        if [ -n "$_tw1_locked" ] && ! _ta_err=$(tidy_git "$_tw1_repo" worktree unlock "$_tw1_a" 2>&1); then
+            printf '  FAILED to unlock: %s\n' "$_ta_err" >&2
+            return 1
+        fi
+        if ! _ta_err=$(tidy_git "$_tw1_repo" worktree remove --force "$_tw1_a" 2>&1); then
+            printf '  FAILED to remove the worktree: %s\n' "$_ta_err" >&2
+            return 1
+        fi
+        printf '  Removed the worktree.\n' >&2
+        [ -n "$_tw1_b" ] || return 0
+        _tw1_a="$_tw1_b"
+    fi
+    # The commit it pointed at is printed, so a wrong answer is one command
+    # to undo for as long as git keeps unreachable commits, weeks by default.
+    _tw1_sha=$(tidy_git "$_tw1_repo" rev-parse --short "refs/heads/$_tw1_a" 2>/dev/null)
+    if ! _ta_err=$(tidy_git "$_tw1_repo" branch -D "$_tw1_a" 2>&1); then
+        printf '  FAILED to delete branch %s: %s\n' "$_tw1_a" "$_ta_err" >&2
+        return 1
+    fi
+    printf '  Deleted branch %s. Undo: git -C %s branch %s %s\n' "$_tw1_a" \
+        "$(tidy_q "$_tw1_repo")" "$(tidy_q "$_tw1_a")" "$_tw1_sha" >&2
+    return 0
+}
+
+cmd_tidy() {
+    _td_start=""
+    _td_depth=3
+    _td_yes=""
+    _td_interactive=""
+    _td_fetch=""
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --yes|-y)        _td_yes=1 ;;
+            --interactive|-i) _td_interactive=1 ;;
+            --fetch)         _td_fetch=1 ;;
+            --depth)
+                shift; [ $# -gt 0 ] || die "--depth needs a number
+$TIDY_USAGE"
+                case "$1" in
+                    ''|*[!0-9]*) die "--depth takes a whole number of folders, not '$1'" ;;
+                esac
+                _td_depth="$1"
+                ;;
+            --depth=*)
+                _td_depth="${1#--depth=}"
+                case "$_td_depth" in
+                    ''|*[!0-9]*) die "--depth takes a whole number of folders, not '$_td_depth'" ;;
+                esac
+                ;;
+            -*) die "tidy: unknown option '$1'
+$TIDY_USAGE" ;;
+            *)
+                [ -z "$_td_start" ] || die "tidy takes one folder, not '$1' as well
+$TIDY_USAGE"
+                _td_start="$1"
+                ;;
+        esac
+        shift
+    done
+
+    need git
+    [ -n "$_td_start" ] || _td_start="."
+    [ -d "$_td_start" ] || die "no such folder: $_td_start"
+    _td_start=$(cd "$_td_start" && pwd -P) || die "cannot resolve $_td_start"
+    _td_here=$(pwd -P)
+    if [ -n "$_td_interactive" ] && ! is_tty; then
+        die "--interactive asks a question per item, so it needs a terminal. Without one, run $SELF tidy for the list and the commands."
+    fi
+
+    _td_repos=$(tidy_find_repos "$_td_start" "$_td_depth")
+    if [ -z "$_td_repos" ]; then
+        _td_repos=$(tidy_enclosing_repo "$_td_start") || _td_repos=""
+    fi
+    if [ -z "$_td_repos" ]; then
+        printf 'No git repositories in %s, looking %s deep.\n' "$_td_start" "$(tidy_plural "$_td_depth" folder)"
+        return "$EX_OK"
+    fi
+
+    _td_plan=$(mktemp "${TMPDIR:-/tmp}/agent-profile-tidy.XXXXXX") || die "could not create a temporary file"
+    # shellcheck disable=SC2064  # the path is fixed now, on purpose
+    trap "rm -f '$_td_plan' '$_td_plan.left'" EXIT INT TERM
+
+    printf '%s\n' "$_td_repos" | while IFS= read -r _td_r; do
+        [ -n "$_td_r" ] || continue
+        tidy_plan_repo "$_td_r"
+    done
+
+    _td_nrepos=$(printf '%s\n' "$_td_repos" | grep -c .)
+    _td_nwt=$(grep -c "^rm_wt$TIDY_SEP" "$_td_plan")
+    _td_nbr=$(grep -c "^del_br$TIDY_SEP" "$_td_plan")
+    _td_npr=$(awk -F "$TIDY_SEP" '$1 == "prune" { n += $3 } END { print n + 0 }' "$_td_plan")
+    _td_nleft=$(grep -c '^left_' "$_td_plan")
+    _td_nsafe=$((_td_nwt + _td_nbr + _td_npr))
+    _td_nskip=$(awk -F "$TIDY_SEP" '$1 == "repo" && $4 != "" { n++ } END { print n + 0 }' "$_td_plan")
+
+    _td_apply=""
+    if [ -n "$_td_yes" ]; then
+        _td_apply=1
+    elif [ -n "$_td_interactive" ] && [ "$_td_nsafe" -gt 0 ]; then
+        tidy_render plan
+        printf '\nDo the %s finished above? [y/N]: ' "$(tidy_plural "$_td_nsafe" item)" >&2
+        read -r _td_answer || _td_answer=""
+        case "$_td_answer" in
+            y|Y|yes|YES) _td_apply=1 ;;
+        esac
+        printf '\n'
+    fi
+
+    _td_failed=0
+    if [ -n "$_td_apply" ]; then
+        tidy_render apply || _td_failed=1
+    elif [ -z "$_td_interactive" ] || [ "$_td_nsafe" -eq 0 ]; then
+        tidy_render plan
+    fi
+
+    if [ -n "$_td_interactive" ] && [ "$_td_nleft" -gt 0 ]; then
+        printf '\nGoing through the %s left alone, one at a time. Return keeps one.\n' \
+            "$(tidy_plural "$_td_nleft" item)" >&2
+        _tr_def=""
+        _tr_bases=""
+        while IFS="$TIDY_SEP" read -r _tw_kind _tw_repo _tw_a _tw_b _tw_c _tw_d _tw_e _tw_f _tw_g <&3; do
+            case "$_tw_kind" in
+                repo)
+                    _tr_def="$_tw_a"
+                    _tr_bases=""
+                    if [ -n "$_tr_def" ]; then
+                        tidy_git "$_tw_repo" show-ref --verify --quiet "refs/heads/$_tr_def" \
+                            && _tr_bases="refs/heads/$_tr_def"
+                        tidy_git "$_tw_repo" show-ref --verify --quiet "refs/remotes/origin/$_tr_def" \
+                            && _tr_bases="${_tr_bases:+$_tr_bases }refs/remotes/origin/$_tr_def"
+                    fi
+                    ;;
+                left_wt)
+                    tidy_walk_one left_wt "$_tw_repo" "$_tw_a" "$_tw_b" "$_tw_c" "$_tw_d" "$_tw_e" "$_tw_f" "$_tw_g"
+                    _tw_rc=$?
+                    ;;
+                left_br)
+                    tidy_walk_one left_br "$_tw_repo" "$_tw_a" "" "$_tw_b" "$_tw_c" 0 "" ""
+                    _tw_rc=$?
+                    ;;
+                *) continue ;;
+            esac
+            case "$_tw_kind" in
+                left_*)
+                    [ "$_tw_rc" -ne 2 ] || break
+                    [ "$_tw_rc" -eq 0 ] || _td_failed=1
+                    ;;
+            esac
+        done 3< "$_td_plan"
+    fi
+
+    rm -f "$_td_plan"
+    trap - EXIT INT TERM
+    [ "$_td_failed" -eq 0 ] || return "$EX_ERR"
+    return "$EX_OK"
+}
+
+# tidy_render plan|apply: print the plan grouped by repository, carrying out
+# each finished item as it goes when asked to. Leftovers are listed with the
+# commands that finish them, except in --interactive, which asks about each
+# one right after. Returns non-zero when anything git was asked to do failed.
+tidy_render() {
+    _tre_mode="$1"
+    _tre_failed=0
+    _tre_shown=0
+    _tre_repo=""
+    _tre_header=""
+    _tre_leftheader=""
+    _tr_def=""
+    _tr_bases=""
+
+    while IFS="$TIDY_SEP" read -r _tre_kind _tre_r _tre_a _tre_b _tre_c _tre_d _tre_e _tre_f _tre_g; do
+        if [ "$_tre_kind" = "repo" ]; then
+            _tre_repo="$_tre_r"
+            _tre_header=""
+            _tre_leftheader=""
+            _tr_def="$_tre_a"
+            _tr_bases="refs/heads/$_tr_def"
+            if [ -n "$_tre_b" ]; then
+                [ "$_tre_shown" -eq 0 ] || printf '\n'
+                printf '%s\n  skipped: %s\n' "$(tidy_rel / "$_tre_repo")" "$_tre_b"
+                _tre_shown=$((_tre_shown + 1))
+            fi
+            continue
+        fi
+        if [ -z "$_tre_header" ]; then
+            [ "$_tre_shown" -eq 0 ] || printf '\n'
+            printf '%s  (default branch %s)\n' "$(tidy_rel / "$_tre_repo")" "$_tr_def"
+            _tre_header=1
+            _tre_shown=$((_tre_shown + 1))
+        fi
+        case "$_tre_kind" in
+            prune|rm_wt|del_br)
+                if [ "$_tre_mode" = "apply" ]; then
+                    tidy_apply "$_tre_kind" "$_tre_r" "$_tre_a" "$_tre_b" || _tre_failed=1
+                    continue
+                fi
+                case "$_tre_kind" in
+                    prune)  printf '  prune      %s\n' "$(tidy_plural "$_tre_a" "stale worktree record")" ;;
+                    rm_wt)  printf '  remove     worktree %s%s, %s\n' "$(tidy_rel "$_tre_r" "$_tre_a")" \
+                                "${_tre_b:+ ($_tre_b)}" "$_tre_c" ;;
+                    del_br) printf '  delete     branch %s, %s\n' "$_tre_a" "$_tre_b" ;;
+                esac
+                ;;
+            left_wt|left_br)
+                if [ -z "$_tre_leftheader" ]; then
+                    printf '  left alone:\n'
+                    _tre_leftheader=1
+                fi
+                if [ "$_tre_kind" = "left_wt" ]; then
+                    printf '    worktree %s%s: %s\n' "$(tidy_rel "$_tre_r" "$_tre_a")" "${_tre_b:+ ($_tre_b)}" "$_tre_c"
+                    [ -z "$_td_interactive" ] || continue
+                    [ -z "$_tre_g" ] || { printf '      cd out of it first, then run tidy again\n'; continue; }
+                    tidy_look left_wt "$_tre_r" "$_tre_a" "$_tre_b" "$_tre_d" "$_tre_e" | sed 's/^/      look:    /'
+                    printf '      discard: %s\n' "$(tidy_discard left_wt "$_tre_r" "$_tre_a" "$_tre_b" "$_tre_f")"
+                else
+                    printf '    branch %s: %s\n' "$_tre_a" "$_tre_b"
+                    [ -z "$_td_interactive" ] || continue
+                    tidy_look left_br "$_tre_r" "$_tre_a" "" "$_tre_c" 0 | sed 's/^/      look:    /'
+                    printf '      discard: %s\n' "$(tidy_discard left_br "$_tre_r" "$_tre_a" "" "")"
+                fi
+                ;;
+        esac
+    done < "$_td_plan"
+
+    _tre_quiet=$((_td_nrepos - _tre_shown))
+    [ "$_tre_shown" -eq 0 ] || printf '\n'
+    if [ "$_tre_quiet" -gt 0 ] && [ "$_tre_shown" -gt 0 ]; then
+        printf '%s had nothing to tidy.\n' "$(tidy_plural "$_tre_quiet" "other repository" "other repositories")"
+    elif [ "$_tre_shown" -eq 0 ]; then
+        printf 'Nothing to tidy in %s under %s.\n' "$(tidy_plural "$_td_nrepos" repository repositories)" "$_td_start"
+        return 0
+    fi
+
+    _tre_did=""
+    [ "$_td_nwt" -eq 0 ] || _tre_did="$(tidy_plural "$_td_nwt" worktree)"
+    [ "$_td_nbr" -eq 0 ] || _tre_did="${_tre_did:+$_tre_did, }$(tidy_plural "$_td_nbr" branch branches)"
+    [ "$_td_npr" -eq 0 ] || _tre_did="${_tre_did:+$_tre_did, }$(tidy_plural "$_td_npr" "stale record")"
+
+    if [ "$_tre_mode" = "apply" ]; then
+        if [ -n "$_tre_did" ]; then
+            if [ "$_tre_failed" -eq 0 ]; then
+                printf 'Tidied %s.\n' "$_tre_did"
+            else
+                printf 'Tidied what it could of %s. The FAILED lines above say what git refused.\n' "$_tre_did"
+            fi
+        fi
+    elif [ -n "$_tre_did" ]; then
+        printf 'Finished, and safe to remove: %s.\n' "$_tre_did"
+        [ -n "$_td_interactive" ] || printf 'Nothing was changed. Run: %s tidy%s --yes\n' "$SELF" "$(tidy_args_echo)"
+    fi
+    if [ "$_td_nleft" -gt 0 ] && [ -z "$_td_interactive" ]; then
+        printf '%s left alone, because deleting %s would lose work.\n' \
+            "$(tidy_plural "$_td_nleft" item)" "$([ "$_td_nleft" = 1 ] && printf it || printf them)"
+        printf 'Each has the commands to look and to discard, or run %s tidy%s --interactive to go through them.\n' \
+            "$SELF" "$(tidy_args_echo)"
+    fi
+    [ "$_td_nskip" -eq 0 ] || printf '%s skipped; the reason is under each.\n' \
+        "$(tidy_plural "$_td_nskip" repository repositories)"
+    return "$_tre_failed"
+}
+
+# tidy_args_echo: the folder and depth the reader gave, so a suggested next
+# command repeats them rather than silently tidying somewhere else.
+tidy_args_echo() {
+    [ "$_td_start" = "$_td_here" ] || printf ' %s' "$(tidy_q "$_td_start")"
+    [ "$_td_depth" = "3" ] || printf ' --depth %s' "$_td_depth"
+    [ -z "$_td_fetch" ] || printf ' --fetch'
 }
 
 # ---------------------------------------------------------------------------
@@ -6762,6 +7507,22 @@ DIRECTORIES
                           It only ever removes a pin it made. Add to your rc
                           file: eval "$(@SELF@ autopin)"
 
+HOUSEKEEPING
+  tidy [PATH] [--depth N] [--fetch] [--yes] [--interactive]
+                          Find every git repository under PATH (this folder
+                          by default, N folders deep, 3 unless given) and
+                          clear out the worktrees and branches agents leave
+                          behind. Only what is finished goes: merged into the
+                          default branch, squash and rebase merges included,
+                          with nothing uncommitted, plus worktree records
+                          whose folder is gone. Without --yes it only says
+                          what it would do. Everything else is left alone and
+                          listed with the commands to look at it and to
+                          discard it; --interactive goes through those one at
+                          a time and asks. --fetch runs git fetch --prune
+                          first, so "merged" means merged on the remote now.
+                          Remote branches are never touched.
+
 IDEs
   code <name> [path] [--app NAME] [--new-instance]
                           Launch VS Code pinned to a profile, opening PATH if
@@ -6912,6 +7673,7 @@ main() {
         doctor)   cmd_doctor "$@" ;;
         verify)   cmd_verify "$@" ;;
         explain)  cmd_explain "$@" ;;
+        tidy)     cmd_tidy "$@" ;;
         version|--version|-V) cmd_version "$@" ;;
         help|--help|-h)       cmd_help ;;
         # A bare profile name runs it. Every subcommand is matched above, so
