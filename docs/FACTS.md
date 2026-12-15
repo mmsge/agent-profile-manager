@@ -494,6 +494,61 @@ Both lines printing means `--env` repeats. Change the status above to
 `VERIFIED` with the date and macOS version, or, if only `A` prints, open an
 issue: `code` and `idea` then need a different way to carry the switch.
 
+### F27 `claude auth logout` deletes the login for the pinned root
+
+**Status:** `VERIFIED` 2026-12-15 on Linux against Claude Code **2.1.347**,
+for the credential file. `UNVERIFIED` on macOS, for the Keychain entry.
+
+This is the fact `remove --purge` rests on when it logs a profile out. The
+command is the agent's own: `claude auth --help` lists `login`, `logout` and
+`status`, and `claude auth logout --help` describes it as "Log out from your
+Anthropic account", with no options.
+
+Observed in throwaway roots, each run with `env -i` so that no variable from
+the machine could reach it, and `CLAUDE_CONFIG_DIR` set to the root:
+
+- **It deletes the credential file in the pinned root.** A root holding a
+  `.credentials.json` (a stand-in, not a real token) lost that file and
+  nothing else of what it held. The command printed `Successfully logged out
+  from your Anthropic account.` and exited 0.
+- **It succeeds when there is nothing to log out.** Run again on the same
+  root, it printed the same line and exited 0. So the exit status says the
+  command ran, not that a login existed, and the tool reads the login back
+  instead of trusting it.
+- **It creates a missing root.** Pinned to a path that did not exist, it
+  created the directory with a `.claude.json` and a `backups/` directory in
+  it. That is why a purge deletes the root again when the logout recreated it.
+- **It needs no network.** Under `env -i` the machine's proxy was gone, so no
+  request could have left, and it still succeeded. Nothing here shows a token
+  being revoked on Anthropic's side; what it does is remove the login from
+  this machine.
+
+`claude auth status --json` was not usable as a check in that environment: it
+reported `loggedIn: true` from a credential the host supplied outside the
+root, before and after. The tool therefore checks the login the way doctor
+does, by the file's existence and the Keychain entry's existence.
+
+**The unverified part.** On a Mac the login is the Keychain entry
+`Claude Code-credentials-<hash>` (F09), and nothing has yet watched
+`claude auth logout` delete it. A purge does not depend on it: it looks the
+entry up afterwards, by name and existence only, and reports `STILL HERE`
+and exits non-zero if the logout left it.
+
+**How to re-check.** On a Mac, with a throwaway profile that has signed in:
+
+```sh
+R=$(agpin path throwaway)
+S="Claude Code-credentials-$(printf '%s' "$R" | shasum -a 256 | cut -c1-8)"
+security find-generic-password -s "$S" -a "$USER" >/dev/null && echo present
+CLAUDE_CONFIG_DIR="$R" claude auth logout
+security find-generic-password -s "$S" -a "$USER" >/dev/null || echo gone
+```
+
+`present` then `gone` means the logout deletes the Keychain entry: change the
+status above to `VERIFIED` with the date and versions. `present` twice means
+it does not, and a purge on a Mac will report the login as `STILL HERE`;
+open an issue.
+
 ---
 
 ## IDE extensions

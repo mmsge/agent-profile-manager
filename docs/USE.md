@@ -64,13 +64,17 @@ PROFILES
                           restores the full rationale.
   list [--json]           Every profile with its root, account and session
                           count.
-  remove <name> [--purge] Retire a profile. It removes the registry entry and
+  remove <name> [--purge] [--dry-run]
+                          Retire a profile. It removes the registry entry and
                           prints everything else the profile still has on this
                           machine, with the command that deletes each one.
-                          --purge deletes the root, the app data dir and the
-                          launcher too, after you type the name back at a
-                          prompt, and only from a terminal. It never touches
-                          the credential, in either form.
+                          --purge also logs the account out with the agent's
+                          own logout, then deletes the root with every chat
+                          transcript in it, the app data dir and the launcher,
+                          after you type the name back at a prompt, and only
+                          from a terminal. Then it checks that each of them,
+                          and the login, is gone. --dry-run shows what either
+                          form would do and changes nothing.
 
 PINNED EXECUTION
   <name> [args...]        Run the agent's CLI pinned to that profile. A bare
@@ -614,7 +618,8 @@ derived from the pinned root every time it is needed, so it cannot drift away
 from the root it names.
 
 The tool never reads, writes or moves a credential, never edits the agent's own
-state files, and never migrates data between roots.
+state files, and never migrates data between roots. When a profile is purged,
+the agent's own logout deletes the login, and the tool only checks it is gone.
 
 ON THIS MACHINE
 
