@@ -9,7 +9,8 @@
 # here is what it refuses to do: purge without a terminal, purge on an answer
 # that is not exactly the profile name, and purge a path the registry does not
 # name or that a symlink could carry somewhere else. Every case runs in a
-# throwaway HOME, so nothing real is ever in reach.
+# throwaway HOME, so nothing real is ever in reach: claude(1) and security(1)
+# are stand-ins first on PATH, so no case can reach a real login.
 
 # retiring_profile <name>: a profile with an account and a session, the shape
 # of one that has been worked in.
@@ -17,6 +18,69 @@ retiring_profile() {
     "$AP" new "$1" >/dev/null 2>&1
     fixture_account "$HOME/.claude-$1" "m@$1.example" "org-$1"
     fixture_transcript "$HOME/.claude-$1" "-U-m-$1" "/U/m/$1"
+    stand_ins
+    signed_in "$HOME/.claude-$1"
+}
+
+# stand_ins: claude(1) and security(1), first on PATH in $HOME/fakebin, for
+# every helper below that runs remove. Installed once per HOME.
+#
+# The Keychain stand-in is a file, $HOME/keychain, one service name per line,
+# so a logout can really take an entry out and the closing check can really
+# find it gone. It answers existence only, and records every call in
+# $HOME/security-calls: a delete, or a -g or -w that would read a secret, is
+# refused with 70, and the cases assert the tool never makes one.
+#
+# The claude stand-in does what F27 says the real `claude auth logout` does:
+# it creates the config root if it is missing, deletes the credential file in
+# it, and takes the root's entry out of the Keychain. It records each call
+# with the root it was pinned to in $HOME/claude-calls. $HOME/claude-exit, if
+# present, is the status it fails with instead, having done nothing.
+stand_ins() {
+    [ -x "$HOME/fakebin/claude" ] && return 0
+    mkdir -p "$HOME/fakebin"
+    : > "$HOME/keychain"
+    {
+        printf '#!/bin/sh\n'
+        printf 'printf "%%s\\n" "$*" >> "$HOME/security-calls"\n'
+        printf 'for a in "$@"; do case "$a" in -g|-w) exit 70 ;; esac; done\n'
+        printf 'case "$1" in\n'
+        printf '  find-generic-password) shift; svc=""\n'
+        printf '    while [ $# -gt 0 ]; do [ "$1" = "-s" ] && { shift; svc="$1"; }; shift; done\n'
+        printf '    grep -qxF "$svc" "$HOME/keychain" && exit 0 || exit 44 ;;\n'
+        printf '  dump-keychain) sed \x27s/^/    "svce"<blob>="/; s/$/"/\x27 "$HOME/keychain" ;;\n'
+        printf '  *) exit 70 ;;\n'
+        printf 'esac\n'
+    } > "$HOME/fakebin/security"
+    {
+        printf '#!/bin/sh\n'
+        printf 'printf "%%s %%s\\n" "$CLAUDE_CONFIG_DIR" "$*" >> "$HOME/claude-calls"\n'
+        printf '[ -f "$HOME/claude-exit" ] && exit "$(cat "$HOME/claude-exit")"\n'
+        printf '[ "$*" = "auth logout" ] || exit 64\n'
+        printf 'mkdir -p "$CLAUDE_CONFIG_DIR"\n'
+        printf 'rm -f "$CLAUDE_CONFIG_DIR/.credentials.json"\n'
+        printf 'svc="Claude Code-credentials-$(python3 -c \x27\n'
+        printf 'import hashlib, sys, unicodedata\n'
+        printf 'print(hashlib.sha256(unicodedata.normalize("NFC", sys.argv[1]).encode()).hexdigest()[:8])\n'
+        printf '\x27 "$CLAUDE_CONFIG_DIR")"\n'
+        printf 'grep -vxF "$svc" "$HOME/keychain" > "$HOME/keychain.new"\n'
+        printf 'mv "$HOME/keychain.new" "$HOME/keychain"\n'
+        printf 'echo "Successfully logged out from your Anthropic account."\n'
+    } > "$HOME/fakebin/claude"
+    chmod +x "$HOME/fakebin/security" "$HOME/fakebin/claude"
+}
+
+# signed_in <root>: a login for that root in the stand-in Keychain.
+signed_in() {
+    cred_service_for "$1" >> "$HOME/keychain"
+}
+
+# no_claude_path: a PATH with the stand-in security(1) and python3 but no
+# claude, the way a machine with only the desktop app looks.
+no_claude_path() {
+    mkdir -p "$HOME/noclaude"
+    cp "$HOME/fakebin/security" "$HOME/noclaude/security"
+    printf '%s\n' "$HOME/noclaude:$(dirname "$(command -v python3)"):/usr/bin:/bin"
 }
 
 # handmade_profile <name> <root> <app-data>: a registry entry written by hand,
@@ -57,12 +121,14 @@ recording_security() {
 # closing report names a security(1) delete. The Linux and Windows shape,
 # where the credential is a file inside the root, has its own helpers below.
 plain() {
+    stand_ins
     AGENT_PROFILE_PLATFORM=Darwin USER=tester PATH="$HOME/fakebin:$PATH" \
         "$AP" remove "$@" 2>&1
 }
 
 # plain_nokeychain <args...>: the same, on a platform that has no Keychain.
 plain_nokeychain() {
+    stand_ins
     USER=tester PATH="$HOME/fakebin:$PATH" "$AP" remove "$@" 2>&1
 }
 
@@ -74,6 +140,7 @@ plain_nokeychain() {
 # differ between BSD and util-linux, so it would be least reliable on macOS.
 purge() {
     _pg_answer="$1"; shift
+    stand_ins
     printf '%s\n' "$_pg_answer" | \
         AGENT_PROFILE_ASSUME_TTY=1 AGENT_PROFILE_PLATFORM=Darwin \
         USER=tester PATH="$HOME/fakebin:$PATH" \
@@ -84,6 +151,7 @@ purge() {
 # Keychain, which is where the credential is a file inside the root.
 purge_nokeychain() {
     _pgn_answer="$1"; shift
+    stand_ins
     printf '%s\n' "$_pgn_answer" | \
         AGENT_PROFILE_ASSUME_TTY=1 USER=tester PATH="$HOME/fakebin:$PATH" \
         "$AP" remove "$@" --purge 2>&1
@@ -395,113 +463,310 @@ case_purge_leaves_another_profile_untouched() {
     [ -f "$HOME/.config/agent-profiles/torg.conf" ] || fail "it removed the other registry entry"
 }
 
-# Even here the credential is only ever printed. This is the case that would
-# catch --purge quietly growing a security(1) call.
-case_purge_only_prints_the_credential_command() {
+# ---------------------------------------------------------------------------
+# --purge and the login
+#
+# A purge logs the account out first, with Claude Code's own command pinned
+# to the root, and then reads the login back to show it is gone. The tool
+# itself still never reads, writes or deletes a credential: the agent does
+# the deleting (docs/FACTS.md F27), and the Keychain is only ever asked
+# whether an entry exists, the same lookup doctor makes.
+# ---------------------------------------------------------------------------
+
+case_purge_logs_out_pinned_to_the_root() {
     HOME=$(new_home); export HOME
     retiring_profile brygga
-    recording_security "$HOME/fakebin"
-    service=$(cred_service_for "$HOME/.claude-brygga")
-    out=$(purge "brygga" brygga)
-    assert_contains "$out" "security delete-generic-password -s '$service' -a 'tester'" || return
-    [ -f "$HOME/security-was-called" ] && \
-        fail "security was called" "$(cat "$HOME/security-was-called")"
+    out=$(purge "brygga" brygga); status=$?
+    assert_status 0 "$status" "$out" || return
+    assert_equals "$HOME/.claude-brygga auth logout" "$(cat "$HOME/claude-calls" 2>/dev/null)" || return
+    assert_contains "$out" "Logged out: CLAUDE_CONFIG_DIR='$HOME/.claude-brygga' claude auth logout"
 }
 
-# ---------------------------------------------------------------------------
-# --purge and the credential file
-#
-# Off macOS the login is a file inside the root, and --purge used to delete
-# the root whole, credential and all, on the same screen that promised it
-# never touches credentials (portability gap 2). It was the invariant this
-# tool sells hardest, false on every platform the port is aimed at.
-#
-# The file is now left exactly where it is and everything around it goes. The
-# cases below assert the file is still on the disk afterwards; none of them
-# reads it, and the stand-in security(1) records any call the tool makes.
-# ---------------------------------------------------------------------------
+# The logout comes after the typed name, never before it.
+case_purge_aborted_never_logs_out() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    purge "nope" brygga >/dev/null
+    [ -f "$HOME/claude-calls" ] && { fail "an aborted purge ran claude" "$(cat "$HOME/claude-calls")"; return; }
+    grep -qxF "$(cred_service_for "$HOME/.claude-brygga")" "$HOME/keychain" || \
+        fail "an aborted purge removed the login"
+}
 
-case_purge_leaves_the_credential_file_and_deletes_the_rest() {
+# On a Mac the login is the Keychain entry, and the closing check reads it
+# back: logged out, and no command left over to run by hand.
+case_purge_on_macos_ends_with_the_keychain_entry_gone() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    service=$(cred_service_for "$HOME/.claude-brygga")
+    out=$(purge "brygga" brygga); status=$?
+    assert_status 0 "$status" "$out" || return
+    grep -qxF "$service" "$HOME/keychain" && { fail "the Keychain entry survived"; return; }
+    assert_contains "$out" "logged out" || return
+    assert_contains "$out" "Keychain entry $service" || return
+    assert_contains "$out" "Nothing that belonged to brygga is left on this machine." || return
+    assert_not_contains "$out" "security delete-generic-password"
+}
+
+# The tool asks the Keychain whether an entry exists and nothing else. A
+# delete, or a -g or -w that would read the secret, is the failure.
+case_purge_only_asks_the_keychain_whether_an_entry_exists() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    purge "brygga" brygga >/dev/null
+    calls=$(cat "$HOME/security-calls" 2>/dev/null)
+    [ -n "$calls" ] || { fail "the login was never read back"; return; }
+    printf '%s\n' "$calls" | grep -v '^find-generic-password -s ' >/dev/null && \
+        { fail "security was called for more than existence" "$calls"; return; }
+    case "$calls" in
+        *" -g"*|*" -w"*) fail "security was asked for a secret" "$calls" ;;
+    esac
+}
+
+# Off macOS the login is the file inside the root, and the logout deletes it,
+# so the root goes whole instead of being emptied around it.
+case_purge_off_macos_logs_out_and_deletes_the_root_whole() {
     HOME=$(new_home); export HOME
     retiring_profile brygga
     register_applet brygga "$HOME/Applications/Claude-Brygga.app"
     credential_file brygga
     out=$(purge_nokeychain "brygga" brygga); status=$?
     assert_status 0 "$status" "$out" || return
-    [ -f "$HOME/.claude-brygga/.credentials.json" ] || \
-        { fail "--purge deleted the credential" "$out"; return; }
-    [ -e "$HOME/.claude-brygga/projects" ] && \
-        { fail "the sessions survived the purge"; return; }
+    [ -e "$HOME/.claude-brygga" ] && { fail "the root survived" "$out"; return; }
     [ -e "$HOME/Library/Application Support/Claude-Brygga" ] && \
         { fail "the app data directory survived"; return; }
-    [ -e "$HOME/Applications/Claude-Brygga.app" ] && \
-        { fail "the launcher survived"; return; }
-    [ -e "$HOME/.config/agent-profiles/brygga.conf" ] && \
-        { fail "the registry entry survived"; return; }
-    assert_contains "$out" "Unregistered brygga"
-}
-
-# What it left, and the command that removes it, the way the Keychain entry
-# is named on macOS.
-case_purge_names_the_credential_it_left_and_how_to_delete_it() {
-    HOME=$(new_home); export HOME
-    retiring_profile brygga
-    credential_file brygga
-    out=$(purge_nokeychain "brygga" brygga)
-    assert_contains "$out" "$HOME/.claude-brygga/.credentials.json" || return
-    assert_contains "$out" "rm -rf '$HOME/.claude-brygga/.credentials.json'" || return
-    assert_contains "$out" "never touches credentials"
-}
-
-# A machine with no Keychain must not be told to run a Keychain command. The
-# service it names does not exist there, and neither does D12.
-case_purge_off_macos_prints_no_keychain_command() {
-    HOME=$(new_home); export HOME
-    retiring_profile brygga
-    credential_file brygga
-    out=$(purge_nokeychain "brygga" brygga)
+    [ -e "$HOME/Applications/Claude-Brygga.app" ] && { fail "the launcher survived"; return; }
+    [ -e "$HOME/.config/agent-profiles/brygga.conf" ] && { fail "the registry entry survived"; return; }
+    assert_contains "$out" "logged out" || return
     assert_not_contains "$out" "security delete-generic-password" || return
     assert_not_contains "$out" "D12"
 }
 
-# And the other direction, so the fix cannot regress into deleting a
-# credential file that happens to sit in a root on a Mac.
-case_purge_on_macos_leaves_a_credential_file_too() {
+# A Mac can hold the file form too, and the logout takes that as well.
+case_purge_on_macos_logs_out_a_credential_file_too() {
     HOME=$(new_home); export HOME
     retiring_profile brygga
-    recording_security "$HOME/fakebin"
     credential_file brygga
     out=$(purge "brygga" brygga); status=$?
     assert_status 0 "$status" "$out" || return
-    [ -f "$HOME/.claude-brygga/.credentials.json" ] || \
-        { fail "--purge deleted the credential on macOS" "$out"; return; }
-    assert_contains "$out" "security delete-generic-password" || return
-    [ -f "$HOME/security-was-called" ] && \
-        fail "security was called" "$(cat "$HOME/security-was-called")"
+    [ -e "$HOME/.claude-brygga" ] && fail "the root survived" "$out"
 }
 
-# With no credential file there is nothing to keep, so the root goes whole and
-# the case above is not passing because --purge stopped deleting anything.
-case_purge_without_a_credential_file_still_deletes_the_root() {
+# The agent creates its root when it starts, logout included. A root that was
+# already gone must not come back because the logout made it again.
+case_purge_deletes_a_root_the_logout_recreated() {
     HOME=$(new_home); export HOME
     retiring_profile brygga
-    out=$(purge_nokeychain "brygga" brygga); status=$?
+    rm -rf "$HOME/.claude-brygga"
+    out=$(purge "brygga" brygga); status=$?
     assert_status 0 "$status" "$out" || return
-    [ -e "$HOME/.claude-brygga" ] && fail "the root survived a purge with no credential in it"
+    assert_contains "$(cat "$HOME/claude-calls")" "auth logout" || return
+    [ -e "$HOME/.claude-brygga" ] && fail "the logout left a fresh root behind" "$out"
 }
 
-# The screen that asks for the typed confirmation has to describe what will
-# happen, not what used to.
-case_purge_says_beforehand_that_the_credential_stays() {
+# A logout that fails still lets the data go, keeps the credential file where
+# it is, says so with the commands that end it, and exits non-zero, because
+# a login is still on the machine.
+case_purge_when_the_logout_fails_keeps_the_login_and_says_so() {
     HOME=$(new_home); export HOME
     retiring_profile brygga
     credential_file brygga
-    out=$(purge_nokeychain "wrongname" brygga)
-    assert_contains "$out" "Aborted" || return
-    assert_contains "$out" "The credential is not listed above" || return
-    assert_contains "$out" "except the credential file" || return
+    printf '1\n' > "$HOME/claude-exit"
+    out=$(purge_nokeychain "brygga" brygga); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "the logout failed (exit 1)" || return
+    [ -f "$HOME/.claude-brygga/.credentials.json" ] || { fail "the credential file was deleted"; return; }
+    [ -e "$HOME/.claude-brygga/projects" ] && { fail "the sessions survived"; return; }
+    assert_contains "$out" "STILL HERE" || return
+    assert_contains "$out" "CLAUDE_CONFIG_DIR='$HOME/.claude-brygga' claude auth logout" || return
+    assert_contains "$out" "rm -f '$HOME/.claude-brygga/.credentials.json'"
+}
+
+# The same on a Mac: the Keychain entry is still there, so the closing check
+# says so, and both ways to end it are printed.
+case_purge_when_the_logout_fails_on_macos_names_the_keychain_entry() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    service=$(cred_service_for "$HOME/.claude-brygga")
+    printf '1\n' > "$HOME/claude-exit"
+    out=$(purge "brygga" brygga); status=$?
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "STILL HERE login" || return
+    assert_contains "$out" "security delete-generic-password -s '$service' -a 'tester'" || return
+    [ -e "$HOME/.claude-brygga" ] && fail "the root survived a failed logout" "$out"
+}
+
+# With no claude on PATH nothing can log out. The screen says so before it
+# asks, the data still goes, and the login is named with how to end it.
+case_purge_without_claude_says_so_beforehand() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    credential_file brygga
+    path=$(no_claude_path)
+    out=$(printf 'brygga\n' | AGENT_PROFILE_ASSUME_TTY=1 USER=tester PATH="$path" \
+        "$AP" remove brygga --purge 2>&1); status=$?
+    if PATH="$path" command -v claude >/dev/null 2>&1; then
+        fail "precondition: a claude is still on $path"; return
+    fi
+    assert_status 1 "$status" "$out" || return
+    assert_contains "$out" "the 'claude' command is not on your PATH" || return
     assert_contains "$out" "holding that one file and nothing else" || return
-    [ -f "$HOME/.claude-brygga/.credentials.json" ] || fail "an aborted purge touched the credential"
+    [ -f "$HOME/.claude-brygga/.credentials.json" ] || { fail "the credential file was deleted"; return; }
+    [ -e "$HOME/.claude-brygga/projects" ] && fail "the sessions survived"
+}
+
+# A root another profile also names is not logged out, because that would
+# sign the other profile out too.
+case_purge_does_not_log_out_a_shared_root() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    handmade_profile torg "$HOME/.claude-brygga" "$HOME/data-torg"
+    out=$(purge "brygga" brygga); status=$?
+    assert_status 1 "$status" "$out" || return
+    [ -f "$HOME/claude-calls" ] && { fail "it logged out a shared root" "$(cat "$HOME/claude-calls")"; return; }
+    assert_contains "$out" "not logged out"
+}
+
+# What the confirmation screen promises, before the name is typed.
+case_purge_says_beforehand_that_it_logs_out() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    out=$(purge "wrongname" brygga)
+    assert_contains "$out" "Aborted" || return
+    assert_contains "$out" "log out      CLAUDE_CONFIG_DIR='$HOME/.claude-brygga' claude auth logout" || return
+    assert_contains "$out" "every chat transcript this profile has"
+}
+
+# ---------------------------------------------------------------------------
+# What a purge checks afterwards
+# ---------------------------------------------------------------------------
+
+# Each item is read back off the disk and named: deleted when it was there,
+# none when there never was one.
+case_purge_checks_every_item_afterwards() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    out=$(purge "brygga" brygga)
+    assert_contains "$out" "Checked afterwards:" || return
+    assert_contains "$out" "deleted    config root  $HOME/.claude-brygga" || return
+    assert_contains "$out" "deleted    sessions     1 session(s), with the config root" || return
+    assert_contains "$out" "deleted    app data" || return
+    assert_contains "$out" "none       launcher" || return
+    assert_contains "$out" "deleted    registry" || return
+    assert_contains "$out" "logged out login"
+}
+
+# A profile that never signed in has no login to end, and says none rather
+# than claiming to have logged anything out.
+case_purge_of_a_profile_never_signed_in_says_none() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    : > "$HOME/keychain"
+    out=$(purge "brygga" brygga); status=$?
+    assert_status 0 "$status" "$out" || return
+    assert_contains "$out" "none       login"
+}
+
+# The account's own chats are not on this machine, and the purge says so
+# rather than letting "nothing is left" read as "the history is gone".
+case_purge_names_what_stays_in_the_account() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    out=$(purge "brygga" brygga)
+    assert_contains "$out" "Chats in the desktop app and on claude.ai are kept in the account itself."
+}
+
+# .agpin files hold only the name, so they stay, but each one is named with
+# the command that deletes it.
+case_purge_names_the_agpin_files_that_still_name_it() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    mkdir -p "$HOME/w/b"
+    printf 'profile: brygga\n' > "$HOME/w/b/.agpin"
+    "$AP" dir trust "$HOME/w/b" >/dev/null 2>&1
+    out=$(purge "brygga" brygga)
+    assert_contains "$out" ".agpin files that still name brygga" || return
+    assert_contains "$out" "$HOME/w/b/.agpin" || return
+    [ -f "$HOME/w/b/.agpin" ] || fail "the purge deleted an .agpin file"
+}
+
+# ---------------------------------------------------------------------------
+# --dry-run
+# ---------------------------------------------------------------------------
+
+# Nothing changes: no logout, no delete, the registry entry stays, and it
+# needs no terminal because it asks nothing.
+case_purge_dry_run_changes_nothing() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    register_applet brygga "$HOME/Applications/Claude-Brygga.app"
+    stand_ins
+    out=$(AGENT_PROFILE_PLATFORM=Darwin USER=tester PATH="$HOME/fakebin:$PATH" \
+        "$AP" remove brygga --purge --dry-run 2>&1 </dev/null); status=$?
+    assert_status 0 "$status" "$out" || return
+    [ -f "$HOME/claude-calls" ] && { fail "a dry run ran claude"; return; }
+    [ -f "$HOME/.claude-brygga/projects/-U-m-brygga/s1.jsonl" ] || { fail "a dry run deleted a session"; return; }
+    [ -d "$HOME/Library/Application Support/Claude-Brygga" ] || { fail "a dry run deleted the app data"; return; }
+    [ -d "$HOME/Applications/Claude-Brygga.app" ] || { fail "a dry run deleted the launcher"; return; }
+    [ -f "$HOME/.config/agent-profiles/brygga.conf" ] || { fail "a dry run unregistered the profile"; return; }
+    grep -qxF "$(cred_service_for "$HOME/.claude-brygga")" "$HOME/keychain" || fail "a dry run logged out"
+}
+
+# It shows what the real purge would do, in the order it would do it.
+case_purge_dry_run_shows_the_plan() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    register_applet brygga "$HOME/Applications/Claude-Brygga.app"
+    out=$(USER=tester PATH="$HOME/fakebin:$PATH" "$AP" remove brygga --purge --dry-run 2>&1 </dev/null)
+    assert_contains "$out" "Dry run: nothing was changed." || return
+    assert_contains "$out" "CLAUDE_CONFIG_DIR='$HOME/.claude-brygga' claude auth logout" || return
+    assert_contains "$out" "config root  $HOME/.claude-brygga" || return
+    assert_contains "$out" "app data     $HOME/Library/Application Support/Claude-Brygga" || return
+    assert_contains "$out" "launcher     $HOME/Applications/Claude-Brygga.app" || return
+    assert_contains "$out" "registry     $HOME/.config/agent-profiles/brygga.conf" || return
+    assert_contains "$out" "Chats in the desktop app and on claude.ai" || return
+    assert_contains "$out" "Run it for real: agent-profile remove brygga --purge"
+}
+
+# What a purge would refuse is in the dry run too, with the reason, so there
+# is no surprise on the day.
+case_purge_dry_run_shows_what_it_would_refuse() {
+    HOME=$(new_home); export HOME
+    mkdir -p "$HOME/elsewhere"
+    ln -s "$HOME/elsewhere" "$HOME/.claude-link"
+    handmade_profile link "$HOME/.claude-link" "$HOME/data-link"
+    stand_ins
+    out=$(USER=tester PATH="$HOME/fakebin:$PATH" "$AP" remove link --purge --dry-run 2>&1 </dev/null); status=$?
+    assert_status 0 "$status" "$out" || return
+    assert_contains "$out" "Not deleted, and left exactly as it is:" || return
+    assert_contains "$out" "it is a symlink" || return
+    assert_contains "$out" "not logged out" || return
+    [ -L "$HOME/.claude-link" ] || fail "a dry run touched the symlink"
+}
+
+# The plain form previews too: what an unregister would leave behind.
+case_remove_dry_run_lists_what_would_be_left() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    out=$(plain brygga --dry-run); status=$?
+    assert_status 0 "$status" "$out" || return
+    assert_contains "$out" "Dry run: nothing was changed. Without --dry-run, this would unregister brygga" || return
+    assert_contains "$out" "rm -rf '$HOME/.claude-brygga'" || return
+    assert_contains "$out" "remove brygga --purge --dry-run" || return
+    [ -f "$HOME/.config/agent-profiles/brygga.conf" ] || fail "a dry run unregistered the profile"
+}
+
+# ---------------------------------------------------------------------------
+# The login, when remove does not purge
+# ---------------------------------------------------------------------------
+
+# A plain remove never runs claude: it only unregisters, and prints the
+# logout as the first way to end the login.
+case_remove_never_logs_out() {
+    HOME=$(new_home); export HOME
+    retiring_profile brygga
+    out=$(plain brygga)
+    [ -f "$HOME/claude-calls" ] && { fail "a plain remove ran claude"; return; }
+    assert_contains "$out" "CLAUDE_CONFIG_DIR='$HOME/.claude-brygga' claude auth logout"
 }
 
 # A plain remove off macOS names the file rather than a Keychain that is not
@@ -511,7 +776,7 @@ case_remove_off_macos_names_the_credential_file() {
     retiring_profile brygga
     credential_file brygga
     out=$(plain_nokeychain brygga)
-    assert_contains "$out" "rm -rf '$HOME/.claude-brygga/.credentials.json'" || return
+    assert_contains "$out" "rm -f '$HOME/.claude-brygga/.credentials.json'" || return
     assert_not_contains "$out" "security delete-generic-password" || return
     [ -f "$HOME/.claude-brygga/.credentials.json" ] || fail "remove deleted the credential"
 }
@@ -552,18 +817,31 @@ case_doctor_is_quiet_after_a_purge() {
     assert_contains "$out" "No isolation problems found across 1 profile(s)."
 }
 
-# The one thing a purge cannot clean up, because the tool never touches
-# credentials: the Keychain entry stays, and doctor keeps counting it as an
-# orphan until the printed command is run. Everything else is quiet.
-case_doctor_still_reports_the_purged_keychain_entry() {
+# And the Keychain scan with it: the logout took the entry, so D12 has no
+# orphan to count, and the other profile's login is untouched.
+case_doctor_keychain_scan_is_quiet_after_a_purge() {
     HOME=$(new_home); export HOME
     fake_osa "$HOME/fakebin"
     retiring_profile brygga
     retiring_profile torg
     register_applet brygga "$HOME/Applications/Claude-Brygga.app"
-    fake_keychain "$HOME/fakebin" \
-        "$(cred_service_for "$HOME/.claude-brygga")" \
-        "$(cred_service_for "$HOME/.claude-torg")"
+    purge "brygga" brygga >/dev/null
+    grep -qxF "$(cred_service_for "$HOME/.claude-torg")" "$HOME/keychain" || \
+        { fail "the other profile's login was removed"; return; }
+    out=$(rm_doctor_mac); status=$?
+    assert_status 0 "$status" "$out" || return
+    assert_not_contains "$out" "D12"
+}
+
+# Where the logout failed, the entry is still there and D12 counts it, so the
+# audit cannot report a clean machine while a login is left on it.
+case_doctor_still_reports_a_keychain_entry_the_logout_left() {
+    HOME=$(new_home); export HOME
+    fake_osa "$HOME/fakebin"
+    retiring_profile brygga
+    retiring_profile torg
+    register_applet brygga "$HOME/Applications/Claude-Brygga.app"
+    printf '1\n' > "$HOME/claude-exit"
     purge "brygga" brygga >/dev/null
     out=$(rm_doctor_mac); status=$?
     assert_status 2 "$status" "$out" || return
@@ -597,14 +875,29 @@ run_case "--purge leaves an unregistered launcher"    case_purge_leaves_a_launch
 run_case "--purge deletes root, app data and applet"  case_purge_deletes_the_root_the_app_data_and_the_launcher
 run_case "--purge leaves nothing beside the root"     case_purge_leaves_nothing_beside_the_root
 run_case "--purge leaves another profile untouched"   case_purge_leaves_another_profile_untouched
-run_case "--purge only prints the credential command" case_purge_only_prints_the_credential_command
-run_case "--purge leaves the credential file"         case_purge_leaves_the_credential_file_and_deletes_the_rest
-run_case "--purge names what it left"                 case_purge_names_the_credential_it_left_and_how_to_delete_it
-run_case "--purge off macOS prints no Keychain line"  case_purge_off_macos_prints_no_keychain_command
-run_case "--purge on macOS leaves the file too"       case_purge_on_macos_leaves_a_credential_file_too
-run_case "--purge with no credential deletes it all"  case_purge_without_a_credential_file_still_deletes_the_root
-run_case "--purge says beforehand what it keeps"      case_purge_says_beforehand_that_the_credential_stays
+run_case "--purge logs out pinned to the root"        case_purge_logs_out_pinned_to_the_root
+run_case "an aborted --purge never logs out"          case_purge_aborted_never_logs_out
+run_case "--purge on macOS ends logged out"           case_purge_on_macos_ends_with_the_keychain_entry_gone
+run_case "--purge only asks the Keychain if"          case_purge_only_asks_the_keychain_whether_an_entry_exists
+run_case "--purge off macOS logs out, root goes"      case_purge_off_macos_logs_out_and_deletes_the_root_whole
+run_case "--purge on macOS logs out a file too"       case_purge_on_macos_logs_out_a_credential_file_too
+run_case "--purge deletes a root logout recreated"    case_purge_deletes_a_root_the_logout_recreated
+run_case "--purge with a failed logout says so"       case_purge_when_the_logout_fails_keeps_the_login_and_says_so
+run_case "--purge failed logout on macOS"             case_purge_when_the_logout_fails_on_macos_names_the_keychain_entry
+run_case "--purge without claude says so first"       case_purge_without_claude_says_so_beforehand
+run_case "--purge does not log out a shared root"     case_purge_does_not_log_out_a_shared_root
+run_case "--purge says beforehand it logs out"        case_purge_says_beforehand_that_it_logs_out
+run_case "--purge checks every item afterwards"       case_purge_checks_every_item_afterwards
+run_case "--purge with no login says none"            case_purge_of_a_profile_never_signed_in_says_none
+run_case "--purge names what stays in the account"    case_purge_names_what_stays_in_the_account
+run_case "--purge names .agpin files naming it"       case_purge_names_the_agpin_files_that_still_name_it
+run_case "--purge --dry-run changes nothing"          case_purge_dry_run_changes_nothing
+run_case "--purge --dry-run shows the plan"           case_purge_dry_run_shows_the_plan
+run_case "--purge --dry-run shows refusals"           case_purge_dry_run_shows_what_it_would_refuse
+run_case "remove --dry-run lists what is left"        case_remove_dry_run_lists_what_would_be_left
+run_case "remove never logs out"                      case_remove_never_logs_out
 run_case "remove off macOS names the file"            case_remove_off_macos_names_the_credential_file
 run_case "doctor reports what a bare remove leaves"   case_doctor_reports_what_a_bare_remove_leaves
 run_case "doctor is quiet after a purge"              case_doctor_is_quiet_after_a_purge
-run_case "doctor still reports the Keychain entry"    case_doctor_still_reports_the_purged_keychain_entry
+run_case "doctor Keychain scan quiet after purge"     case_doctor_keychain_scan_is_quiet_after_a_purge
+run_case "doctor reports a login logout left"         case_doctor_still_reports_a_keychain_entry_the_logout_left
