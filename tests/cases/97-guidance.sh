@@ -44,7 +44,8 @@
 #                                        that the claim selector did not see
 #
 # The scope is remove, doctor and verify, which are the three commands whose
-# output a reader acts on. A rule id in the first argument of finding(), or
+# output a reader acts on. remove prints part of its report from helpers, so
+# remove_left, remove_logout and every remove_report_* function are read too. A rule id in the first argument of finding(), or
 # after rule_status, is the rule being declared rather than a rule the prose
 # sends the reader to, so both are taken out before the text is read.
 guidance_raw() {
@@ -53,6 +54,7 @@ guidance_raw() {
         /^\}/ { fn = ""; next }
         {
             if (fn != "cmd_remove" && fn != "remove_left" &&
+                fn !~ /^remove_report_/ && fn != "remove_logout" &&
                 fn != "cmd_doctor" && fn != "cmd_verify") next
             text = $0
             sub(/^[ \t]+/, "", text)
@@ -482,8 +484,8 @@ case_the_guidance_is_still_where_this_file_looks_for_it() {
         _ge_got=$("$@" | grep -c '')
         [ "$_ge_got" -ge "$_ge_least" ] || \
             fail "the derivation found $_ge_got $_ge_what, expected at least $_ge_least" \
-                 "Either the printing moved out of cmd_remove, cmd_doctor and" \
-                 "cmd_verify, or guidance_raw stopped seeing it."
+                 "Either the printing moved out of cmd_remove and its remove_*" \
+                 "helpers, cmd_doctor and cmd_verify, or guidance_raw stopped seeing it."
     }
     guidance_expect "guidance line(s)"    40 guidance_lines
     guidance_expect "named command(s)"     5 guidance_self_commands

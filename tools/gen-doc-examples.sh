@@ -366,6 +366,28 @@ signed_in() {
     cred_service_for "$H/.claude-$1" >> "$H/.keychain-services"
 }
 
+# stand_in_claude: a claude(1) that does what `claude auth logout` does
+# (docs/FACTS.md F27): it takes the root's entry out of the Keychain the
+# stand-in security(1) reads, and deletes a credential file in the root. Only
+# the remove examples install it, because every other example shows a
+# machine where the tool never runs the agent.
+stand_in_claude() {
+    {
+        printf '#!/bin/sh\n'
+        printf '[ "$*" = "auth logout" ] || exit 64\n'
+        printf 'mkdir -p "$CLAUDE_CONFIG_DIR"\n'
+        printf 'rm -f "$CLAUDE_CONFIG_DIR/.credentials.json"\n'
+        printf 'svc="Claude Code-credentials-$(python3 -c \x27\n'
+        printf 'import hashlib, sys, unicodedata\n'
+        printf 'print(hashlib.sha256(unicodedata.normalize("NFC", sys.argv[1]).encode()).hexdigest()[:8])\n'
+        printf '\x27 "$CLAUDE_CONFIG_DIR")"\n'
+        printf 'grep -vxF "$svc" "$HOME/.keychain-services" > "$HOME/.keychain-services.new"\n'
+        printf 'mv "$HOME/.keychain-services.new" "$HOME/.keychain-services"\n'
+        printf 'echo "Successfully logged out from your Anthropic account."\n'
+    } > "$H/bin/claude"
+    chmod +x "$H/bin/claude"
+}
+
 # used_machine: a Mac that ran unpinned for months, with one new profile
 # just registered. Every finding the setup guide walks through is here.
 used_machine() {
@@ -863,9 +885,21 @@ ex_remove() {
     agpin remove brygga
 }
 
+scenario remove-dry-run
+ex_remove_dry_run() {
+    two_profiles
+    stand_in_claude
+    fixture_transcript "$H/.claude-brygga" "/Users/alex/src/brygga-api" s2
+    fixture_transcript "$H/.claude-brygga" "/Users/alex/src/brygga-docs" s3
+    quiet app brygga
+    SHOWN='agpin remove brygga --purge --dry-run'
+    agpin remove brygga --purge --dry-run
+}
+
 scenario remove-purge
 ex_remove_purge() {
     two_profiles
+    stand_in_claude
     fixture_transcript "$H/.claude-brygga" "/Users/alex/src/brygga-api" s2
     fixture_transcript "$H/.claude-brygga" "/Users/alex/src/brygga-docs" s3
     quiet app brygga

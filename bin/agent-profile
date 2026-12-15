@@ -198,6 +198,7 @@ agent_def() {
                 state_base)   printf '%s\n' ".claude.json" ;;
                 cred_service) printf '%s\n' "Claude Code-credentials" ;;
                 cred_base)    printf '%s\n' ".credentials.json" ;;
+                logout)       printf '%s\n' "auth logout" ;;
                 url_handler)  printf '%s\n' "$HOME/Applications/Claude Code URL Handler.app" ;;
                 url_scheme)   printf '%s\n' "claude-cli" ;;
                 app_prefix)   printf '%s\n' "Claude-" ;;
@@ -1679,10 +1680,13 @@ cmd_list() {
 # this profile's own registry entry names, only after the name is typed back,
 # and only from a terminal.
 #
-# The credential is never touched either way. The command that deletes it is
-# printed and never run: this tool does not read, write or delete a
-# credential, and the command that ends an engagement is the last place to
-# start.
+# The tool itself never reads, writes or deletes a credential. A purge asks
+# the agent to log out with its own command, pinned to the root, and then
+# checks the login is gone the way doctor does, existence only. A plain
+# remove runs nothing, and prints the logout and the delete for the reader.
+#
+# --dry-run shows either form without changing anything, and needs no
+# terminal, so the plan can be read, saved or diffed before the day.
 # ---------------------------------------------------------------------------
 
 # path_claimed_by_other <profile> <path>: another profile whose registry entry
@@ -1845,17 +1849,19 @@ cmd_remove() {
     need python3
     _rm_name=""
     _rm_purge=""
+    _rm_dry=""
 
     while [ $# -gt 0 ]; do
         case "$1" in
-            --purge) _rm_purge=1 ;;
-            -*)      die "unknown option '$1'" ;;
-            *)       [ -z "$_rm_name" ] || die "unexpected argument '$1'"; _rm_name="$1" ;;
+            --purge)   _rm_purge=1 ;;
+            --dry-run) _rm_dry=1 ;;
+            -*)        die "unknown option '$1'" ;;
+            *)         [ -z "$_rm_name" ] || die "unexpected argument '$1'"; _rm_name="$1" ;;
         esac
         shift
     done
 
-    [ -n "$_rm_name" ] || die "usage: $SELF remove <profile> [--purge]"
+    [ -n "$_rm_name" ] || die "usage: $SELF remove <profile> [--purge] [--dry-run]"
     require_profile "$_rm_name"
 
     _rm_agent=$(profile_agent "$_rm_name")
@@ -1864,10 +1870,12 @@ cmd_remove() {
     _rm_service="$(agent_def "$_rm_agent" cred_service)-$(cred_info "$_rm_root" | cut -f2)"
     # The credential's other form: a file inside the root, which is where the
     # login lives on every platform without a Keychain. Named, never opened,
-    # and never deleted, here or anywhere else in this tool.
+    # and never deleted by this tool itself. The agent's own logout deletes it.
     _rm_cred_base=$(agent_def "$_rm_agent" cred_base)
     _rm_cred_file="$_rm_root/$_rm_cred_base"
     _rm_cred_kept=""
+    _rm_bin=$(agent_def "$_rm_agent" binary)
+    _rm_logout_line="$(agent_def "$_rm_agent" envvar)=$(shell_quote "$_rm_root") $_rm_bin $(agent_def "$_rm_agent" logout)"
 
     # A path the registry does not name is derived here for the report and
     # never for the deleting. Where an app data directory or a launcher would
@@ -1889,26 +1897,38 @@ cmd_remove() {
     _rm_data_block=""
     _rm_applet_block=""
     _rm_stranded=""
+    _rm_logout=""
+    _rm_logout_skip=""
+    _rm_left=""
+    _rm_had=""
+
+    # Plain remove under --dry-run: the same list the real one prints, read
+    # off the same disk, with nothing unregistered first.
+    if [ -z "$_rm_purge" ] && [ -n "$_rm_dry" ]; then
+        printf 'Dry run: nothing was changed. Without --dry-run, this would unregister %s\n' "$_rm_name"
+        printf 'and delete nothing else, leaving all of this on this machine:\n\n'
+        remove_report_left
+        remove_report_traces
+        printf 'To delete all of it, and log the account out first, preview the purge:\n'
+        printf '  %s remove %s --purge --dry-run\n' "$SELF" "$_rm_name"
+        return "$EX_OK"
+    fi
 
     if [ -n "$_rm_purge" ]; then
         # No script may ever purge. The typed confirmation is the whole safety
-        # mechanism here, and a prompt nobody can answer is not one.
-        is_tty || die "--purge needs a terminal, and stdin here is not one.
+        # mechanism here, and a prompt nobody can answer is not one. A dry run
+        # asks nothing and changes nothing, so it needs no terminal.
+        [ -n "$_rm_dry" ] || is_tty || die "--purge needs a terminal, and stdin here is not one.
 It asks you to type the profile name back before it deletes anything, so there
-was nobody to ask and nothing was removed. Run '$SELF remove $_rm_name'
-without --purge to get the list of paths, and delete them yourself."
+was nobody to ask and nothing was removed. Run '$SELF remove $_rm_name --purge --dry-run'
+to see what it would do, or '$SELF remove $_rm_name' without --purge to get the
+list of paths, and delete them yourself."
 
         # Work out what may be deleted before saying anything, so the list
         # that gets confirmed is the list that gets acted on. A path that is
         # not there blocks nothing: there is nothing to refuse to delete.
         if [ -e "$_rm_root" ]; then
             _rm_root_block=$(remove_blocker "$_rm_name" "$_rm_root")
-        fi
-        # A root holding a credential file is emptied rather than deleted.
-        # The file stays where it is, and the directory around it has to stay
-        # too, because the file cannot be moved (portability gap 2).
-        if [ -z "$_rm_root_block" ] && [ -f "$_rm_cred_file" ]; then
-            _rm_cred_kept=1
         fi
         if [ -e "$_rm_data" ]; then
             if [ -n "$_rm_data_note" ]; then
@@ -1925,10 +1945,45 @@ without --purge to get the list of paths, and delete them yourself."
             fi
         fi
 
-        printf 'Purging profile %s. This permanently deletes:\n\n' "$_rm_name"
+        # The account is logged out with the agent's own command, pinned to
+        # this root, so the login goes the way the agent itself removes it and
+        # this tool still never reads, writes or deletes a credential. A root
+        # that is not this profile's alone keeps its login, because logging out
+        # there could sign out an account this command was not asked to retire.
+        if [ -n "$_rm_root_block" ]; then
+            _rm_logout_skip="its config root is not deleted (see below), so its login is left alone too"
+        elif [ -n "$(path_claimed_by_other "$_rm_name" "$_rm_root")" ]; then
+            _rm_logout_skip="profile $(path_claimed_by_other "$_rm_name" "$_rm_root") names the same root, so logging out would sign that one out too"
+        elif ! command -v "$_rm_bin" >/dev/null 2>&1; then
+            _rm_logout_skip="the '$_rm_bin' command is not on your PATH, so nothing can log it out"
+        else
+            _rm_logout=1
+        fi
+        # Without a logout, a root holding a credential file is emptied rather
+        # than deleted. The file stays where it is, and the directory around it
+        # has to stay too, because the file cannot be moved (portability gap 2).
+        if [ -z "$_rm_logout" ] && [ -z "$_rm_root_block" ] && [ -f "$_rm_cred_file" ]; then
+            _rm_cred_kept=1
+        fi
+
+        if [ -n "$_rm_dry" ]; then
+            printf 'Dry run: nothing was changed. Without --dry-run, this would ask you to type\n'
+            printf 'the profile name back, and then:\n\n'
+        else
+            printf 'Purging profile %s. This permanently deletes:\n\n' "$_rm_name"
+        fi
+        if [ -n "$_rm_logout" ]; then
+            [ -z "$_rm_dry" ] || printf 'Log out first:\n\n'
+            printf '  %-12s %s\n' "log out" "$_rm_logout_line"
+            printf '  %-12s %s\n' "" "Claude Code's own logout, which deletes the login for this root"
+            printf '\n'
+            [ -z "$_rm_dry" ] || printf 'Then delete:\n\n'
+        else
+            [ -z "$_rm_dry" ] || printf 'Delete:\n\n'
+        fi
         if [ -e "$_rm_root" ] && [ -z "$_rm_root_block" ]; then
             printf '  %-12s %s\n' "config root" "$_rm_root"
-            printf '  %-12s %s session(s)\n' "" "$_rm_sessions"
+            printf '  %-12s %s session(s), every chat transcript this profile has\n' "" "$_rm_sessions"
             [ -z "$_rm_cred_kept" ] || \
                 printf '  %-12s %s\n' "" "everything in it except the credential file"
         fi
@@ -1943,7 +1998,7 @@ without --purge to get the list of paths, and delete them yourself."
 
         # What will be left has to be said before the question, not after the
         # answer.
-        if [ -n "$_rm_root_block$_rm_data_block$_rm_applet_block" ]; then
+        if [ -n "$_rm_root_block$_rm_data_block$_rm_applet_block$_rm_logout_skip" ]; then
             printf 'Not deleted, and left exactly as it is:\n\n'
             if [ -n "$_rm_root_block" ]; then
                 printf '  %-12s %s\n  %-12s %s\n' "config root" "$_rm_root" "" "$_rm_root_block"
@@ -1954,16 +2009,26 @@ without --purge to get the list of paths, and delete them yourself."
             if [ -n "$_rm_applet_block" ]; then
                 printf '  %-12s %s\n  %-12s %s\n' "launcher" "$_rm_applet" "" "$_rm_applet_block"
             fi
+            if [ -n "$_rm_logout_skip" ]; then
+                printf '  %-12s %s\n  %-12s %s\n' "login" "not logged out" "" "$_rm_logout_skip"
+                printf '  %-12s %s\n' "" "The command that deletes it is printed at the end."
+            fi
             printf '\n'
         fi
 
-        printf 'The credential is not listed above, and never will be: this tool never\n'
-        printf 'touches credentials. The command that deletes it is printed at the end.\n'
         if [ -n "$_rm_cred_kept" ]; then
-            printf 'The credential here is a file inside the root, so the root itself stays as\n'
-            printf 'well, holding that one file and nothing else.\n'
+            printf 'The credential here is a file inside the root, and nothing will log it out,\n'
+            printf 'so the root itself stays as well, holding that one file and nothing else.\n'
+            printf '\n'
         fi
-        printf '\n'
+
+        if [ -n "$_rm_dry" ]; then
+            remove_report_traces
+            remove_report_account
+            printf 'Run it for real: %s remove %s --purge\n' "$SELF" "$_rm_name"
+            return "$EX_OK"
+        fi
+
         printf 'This cannot be undone. Type the profile name to confirm: '
         _rm_typed=""
         read -r _rm_typed || true
@@ -1975,6 +2040,31 @@ without --purge to get the list of paths, and delete them yourself."
             return "$EX_ERR"
         fi
         printf '\n'
+
+        # What was there before anything is touched, so the closing check can
+        # tell "deleted" from "there was none" rather than calling both gone.
+        _rm_had=""
+        { [ -e "$_rm_root" ] || [ -L "$_rm_root" ]; } && _rm_had="$_rm_had root"
+        { [ -e "$_rm_data" ] || [ -L "$_rm_data" ]; } && _rm_had="$_rm_had data"
+        { [ -e "$_rm_applet" ] || [ -L "$_rm_applet" ]; } && _rm_had="$_rm_had applet"
+        [ "$(remove_cred_state)" = "gone" ] || _rm_had="$_rm_had login"
+
+        if [ -n "$_rm_logout" ]; then
+            _rm_root_was_there=""
+            [ -e "$_rm_root" ] && _rm_root_was_there=1
+            remove_logout
+            # The agent creates its config root when it starts, logout
+            # included. A root that was already gone is deleted again here,
+            # once it is plain that the logout made it and it is safe to.
+            if [ -z "$_rm_root_was_there" ] && [ -e "$_rm_root" ]; then
+                _rm_root_block=$(remove_blocker "$_rm_name" "$_rm_root")
+            fi
+            # A logout that did not delete the credential file leaves it to
+            # the same rule as no logout at all: it stays where it is.
+            if [ -z "$_rm_root_block" ] && [ -f "$_rm_cred_file" ]; then
+                _rm_cred_kept=1
+            fi
+        fi
 
         if [ -e "$_rm_root" ] && [ -z "$_rm_root_block" ]; then
             if [ -n "$_rm_cred_kept" ]; then
@@ -1999,21 +2089,163 @@ without --purge to get the list of paths, and delete them yourself."
     printf 'Unregistered %s\n' "$_rm_name"
     printf '\n'
 
+    if [ -n "$_rm_purge" ]; then
+        remove_report_checked
+    fi
+
     # What is still here is tested, never assumed. A delete that failed part
     # way must not be able to leave this list saying the data is gone.
-    printf 'Left on this machine:\n\n'
     _rm_left=""
+    _rm_had=""
+    if [ -z "$_rm_purge" ] || remove_anything_left; then
+        printf 'Left on this machine:\n\n'
+        remove_report_left
+    else
+        printf 'Nothing that belonged to %s is left on this machine.\n\n' "$_rm_name"
+    fi
+    if [ -z "$_rm_purge" ]; then
+        # Said plainly, because the entry that named these paths is the thing
+        # this command just deleted. There is no second chance to ask it.
+        printf 'The registry entry is gone, so this command cannot look those paths up again.\n'
+        printf 'The list above is the whole record of them.\n'
+        printf '\n'
+    fi
+    remove_report_traces
+    if [ -n "$_rm_purge" ]; then
+        remove_report_account
+        printf 'Then run: %s doctor --keychain-scan\n' "$SELF"
+        printf 'It reads the whole machine again, the Keychain included, so a login or a\n'
+        printf 'path left by anything this command could not see is found there.\n'
+    else
+        printf 'Then run: %s doctor\n' "$SELF"
+        printf 'A root no profile claims is D06 and a launcher no profile claims is D14, so\n'
+        printf 'both go quiet once those paths are gone.\n'
+    fi
+
+    if [ -n "$_rm_purge" ] && [ -n "$_rm_left" ]; then
+        return "$EX_ERR"
+    fi
+    return "$EX_OK"
+}
+
+# remove_logout: log the profile's account out with the agent's own command,
+# pinned to its root, and say what happened. Reads cmd_remove's _rm_* values.
+#
+# The agent deletes its own login here, the Keychain entry on macOS and the
+# credential file elsewhere (docs/FACTS.md F27). This tool runs the command and
+# never touches the credential itself. Whether the login is really gone is
+# read back afterwards by remove_report_checked, never assumed from the exit
+# status.
+remove_logout() {
+    # The subcommand is two words the tool defines itself, so splitting it is
+    # what is meant.
+    # shellcheck disable=SC2046
+    _rlo_out=$(env "$(agent_def "$_rm_agent" envvar)=$_rm_root" \
+        "$_rm_bin" $(agent_def "$_rm_agent" logout) 2>&1 </dev/null)
+    _rlo_status=$?
+    if [ "$_rlo_status" -eq 0 ]; then
+        printf 'Logged out: %s\n' "$_rm_logout_line"
+        return 0
+    fi
+    warn "the logout failed (exit $_rlo_status): $_rm_logout_line"
+    [ -z "$_rlo_out" ] || printf '%s\n' "$_rlo_out" | sed 's/^/    /' >&2
+    return 1
+}
+
+# remove_cred_state: where the login stands now, as gone, here or unknown.
+#
+# On a Keychain platform the entry is looked up by name, existence only, the
+# same lookup doctor makes; no secret is ever read. Without security(1) there
+# is nothing to ask, and that is said rather than guessed. Everywhere else the
+# login is the credential file inside the root.
+remove_cred_state() {
+    if [ -f "$_rm_cred_file" ]; then
+        printf 'here\n'
+    elif keychain_platform; then
+        if ! keychain_available; then
+            printf 'unknown\n'
+        elif keychain_has "$_rm_service"; then
+            printf 'here\n'
+        else
+            printf 'gone\n'
+        fi
+    else
+        printf 'gone\n'
+    fi
+}
+
+# remove_anything_left: does anything the purge was meant to delete still
+# exist? The credential counts: a purge that leaves a login standing has not
+# finished retiring the account.
+remove_anything_left() {
+    [ -e "$_rm_root" ] && return 0
+    [ -e "$_rm_data" ] && return 0
+    [ -e "$_rm_applet" ] && return 0
+    [ -n "$_rm_stranded" ] && return 0
+    [ "$(remove_cred_state)" = "gone" ] || return 0
+    return 1
+}
+
+# remove_report_checked: after a purge, every item read back off the disk and
+# out of the Keychain, one line each, so "it is gone" is something the reader
+# was shown rather than something the tool claimed.
+remove_report_checked() {
+    printf 'Checked afterwards:\n\n'
+    remove_check_line "config root" "$_rm_root" root
+    if [ "$_rm_sessions" -gt 0 ] && [ ! -e "$_rm_root/projects" ]; then
+        printf '  %-10s %-12s %s\n' "deleted" "sessions" "$_rm_sessions session(s), with the config root"
+    fi
+    remove_check_line "app data" "$_rm_data" data
+    remove_check_line "launcher" "$_rm_applet" applet
+    remove_check_line "registry" "$(reg_file "$_rm_name")" registry
+    case "$(remove_cred_state)" in
+        gone)
+            case " $_rm_had " in
+                *" login "*) _rrc_state="logged out" ;;
+                *)           _rrc_state="none" ;;
+            esac
+            ;;
+        here)    _rrc_state="STILL HERE" ;;
+        *)       _rrc_state="unchecked" ;;
+    esac
+    if keychain_platform; then
+        printf '  %-10s %-12s %s\n' "$_rrc_state" "login" "Keychain entry $_rm_service"
+        [ "$_rrc_state" != "unchecked" ] || \
+            printf '  %-10s %-12s %s\n' "" "" "security(1) is not on PATH, so the Keychain could not be asked"
+    else
+        printf '  %-10s %-12s %s\n' "$_rrc_state" "login" "$_rm_cred_file"
+    fi
+    printf '\n'
+}
+
+# remove_check_line <label> <path> <key>: one item read back off the disk.
+# STILL HERE when it exists, deleted when it existed before the purge, none
+# when there never was one. The registry entry always existed.
+remove_check_line() {
+    if [ -e "$2" ] || [ -L "$2" ]; then
+        _rcl_state="STILL HERE"
+    else
+        case " $_rm_had registry " in
+            *" $3 "*) _rcl_state="deleted" ;;
+            *)        _rcl_state="none" ;;
+        esac
+    fi
+    printf '  %-10s %-12s %s\n' "$_rcl_state" "$1" "$2"
+}
+
+# remove_report_left: every piece still on the disk, with the command that
+# deletes it, and the login with the commands that end it. Sets _rm_left when
+# anything a purge should have deleted is among them.
+remove_report_left() {
     if [ -e "$_rm_root" ]; then
-        if [ -n "$_rm_cred_kept" ]; then
-            # Still here because it was meant to be, so it is not one of the
-            # things that make a purge exit non-zero.
+        if [ -n "$_rm_cred_kept" ] && [ -n "$_rm_purge" ] && [ -z "$_rm_dry" ]; then
             remove_left "config root" "$_rm_root" "emptied, apart from the credential below"
         else
             _rm_note="$_rm_sessions session(s)"
             [ -n "$_rm_root_block" ] && _rm_note="$_rm_note, not deleted: $_rm_root_block"
             remove_left "config root" "$_rm_root" "$_rm_note"
-            _rm_left=1
         fi
+        _rm_left=1
     fi
     if [ -e "$_rm_data" ]; then
         _rm_note="$_rm_data_note"
@@ -2035,17 +2267,18 @@ without --purge to get the list of paths, and delete them yourself."
         _rm_left=1
     fi
 
-    # The credential, in whichever form this machine keeps it. On macOS that is
-    # a Keychain entry, which is why the command printed is a security(1)
-    # delete and why D12 will go on counting it. Everywhere else it is a file
-    # inside the root, which is why --purge left it standing and why the
-    # command printed is an rm. A machine with neither is told about neither:
-    # naming a Keychain service that cannot exist there sends the reader after
-    # something that was never on their disk (portability gap 2).
+    # The login, in whichever form this machine keeps it. A plain remove never
+    # asks the Keychain, so it names the entry without claiming it exists; a
+    # purge has already read it back and names it only when it is still there.
+    if [ -n "$_rm_purge" ] && [ -z "$_rm_dry" ] && [ "$(remove_cred_state)" = "gone" ]; then
+        return 0
+    fi
     if keychain_platform; then
         printf '  %-12s %s\n' "credential" "$_rm_service"
-        printf '  %-12s %s\n' "" "This tool never touches credentials, so this one is yours to delete."
-        printf '  %-12s %s\n' "" "Until it is gone, doctor --keychain-scan counts it as a D12 orphan."
+        printf '  %-12s %s\n' "" "This tool never touches credentials itself. Claude Code's own logout"
+        printf '  %-12s %s\n' "" "deletes this one:"
+        printf '  %-12s %s\n' "" "$_rm_logout_line"
+        printf '  %-12s %s\n' "" "Or delete the Keychain entry directly:"
         if [ -n "${USER:-}" ]; then
             printf '  %-12s security delete-generic-password -s %s -a %s\n' \
                 "" "$(shell_quote "$_rm_service")" "$(shell_quote "$USER")"
@@ -2054,27 +2287,59 @@ without --purge to get the list of paths, and delete them yourself."
             printf '  %-12s security delete-generic-password -s %s -a "$USER"\n' \
                 "" "$(shell_quote "$_rm_service")"
         fi
+        printf '  %-12s %s\n' "" "Until it is gone, doctor --keychain-scan counts it as a D12 orphan."
         printf '\n'
+        [ -z "$_rm_purge" ] || _rm_left=1
     fi
     if [ -f "$_rm_cred_file" ]; then
-        remove_left "credential" "$_rm_cred_file" \
-            "This tool never touches credentials, so this one is yours to delete."
-    fi
-    if [ -z "$_rm_purge" ]; then
-        # Said plainly, because the entry that named these paths is the thing
-        # this command just deleted. There is no second chance to ask it.
-        printf 'The registry entry is gone, so this command cannot look those paths up again.\n'
-        printf 'The list above is the whole record of them.\n'
+        printf '  %-12s %s\n' "credential" "$_rm_cred_file"
+        printf '  %-12s %s\n' "" "This tool never touches credentials itself. Claude Code's own logout"
+        printf '  %-12s %s\n' "" "deletes this one:"
+        printf '  %-12s %s\n' "" "$_rm_logout_line"
+        printf '  %-12s %s\n' "" "Or delete the file directly:"
+        printf '  %-12s rm -f %s\n' "" "$(shell_quote "$_rm_cred_file")"
         printf '\n'
+        [ -z "$_rm_purge" ] || _rm_left=1
     fi
-    printf 'Then run: %s doctor\n' "$SELF"
-    printf 'A root no profile claims is D06 and a launcher no profile claims is D14, so\n'
-    printf 'both go quiet once those paths are gone.\n'
+}
 
-    if [ -n "$_rm_purge" ] && [ -n "$_rm_left" ]; then
-        return "$EX_ERR"
-    fi
-    return "$EX_OK"
+# remove_report_traces: .agpin files that still name the profile.
+#
+# They hold no customer data, only the name, so remove leaves them where they
+# are. But a reader retiring an account wants to know every place it is still
+# mentioned, and these are the places this tool knows of: every .agpin file
+# it was asked to trust.
+remove_report_traces() {
+    [ -f "$AGENT_PROFILE_TRUST_FILE" ] || return 0
+    _rrt_found=""
+    while IFS= read -r _rrt_file; do
+        [ -f "$_rrt_file" ] || continue
+        dirfile_parse "$_rrt_file" 2>/dev/null || continue
+        [ "$_dp_name" = "$_rm_name" ] || continue
+        if [ -z "$_rrt_found" ]; then
+            printf '.agpin files that still name %s (they hold only the name, so they are left):\n\n' "$_rm_name"
+            _rrt_found=1
+        fi
+        printf '  %s\n' "$_rrt_file"
+        printf '  cd %s && %s dir delete\n' "$(shell_quote "$(dirname "$_rrt_file")")" "$SELF"
+        printf '\n'
+    done <<EOF
+$(cut -f2 "$AGENT_PROFILE_TRUST_FILE" | sort -u)
+EOF
+}
+
+# remove_report_account: what no local command can delete.
+#
+# The transcripts on this machine go with the config root. The account's own
+# chats, those in the desktop app's chat tab and on claude.ai, are kept by
+# Anthropic in the account itself, and no logout or rm touches them.
+remove_report_account() {
+    printf 'Not on this machine, so not deleted by this command:\n\n'
+    printf '  Chats in the desktop app and on claude.ai are kept in the account itself.\n'
+    printf '  Delete them at claude.ai, signed in as that account, or ask whoever\n'
+    printf '  administers it. The logout ends the login on this machine only; a login\n'
+    printf '  on another device is not touched.\n'
+    printf '\n'
 }
 
 # ---------------------------------------------------------------------------
@@ -5789,7 +6054,8 @@ derived from the pinned root every time it is needed, so it cannot drift away
 from the root it names.
 
 The tool never reads, writes or moves a credential, never edits the agent's own
-state files, and never migrates data between roots.
+state files, and never migrates data between roots. When a profile is purged,
+the agent's own logout deletes the login, and the tool only checks it is gone.
 
 PROSE
 
@@ -6157,7 +6423,7 @@ _@SELF@_complete() {
             COMPREPLY=( $(compgen -W "--agent --root --app-data --explain" -- "$cur") )
             ;;
         remove)
-            COMPREPLY=( $(compgen -W "$(__@SELF@_profiles) --purge" -- "$cur") )
+            COMPREPLY=( $(compgen -W "$(__@SELF@_profiles) --purge --dry-run" -- "$cur") )
             ;;
         run|shell|env|path|desktop)
             COMPREPLY=( $(compgen -W "$(__@SELF@_profiles)" -- "$cur") )
@@ -6314,7 +6580,8 @@ _@SELF@() {
         remove)
             profiles=(${(f)"$(__@SELF@_profiles)"})
             _describe -t profiles 'profile' profiles
-            _arguments '--purge[delete everything, after a typed confirmation]'
+            _arguments '--purge[log out and delete everything, after a typed confirmation]' \
+                '--dry-run[show what it would do and change nothing]'
             ;;
         run|shell|env|path|desktop)
             profiles=(${(f)"$(__@SELF@_profiles)"})
@@ -6488,7 +6755,8 @@ complete -c @SELF@ -n '__fish_seen_subcommand_from new' -l agent -d Agent -a cla
 complete -c @SELF@ -n '__fish_seen_subcommand_from new' -l root -d 'Config root path'
 complete -c @SELF@ -n '__fish_seen_subcommand_from new' -l app-data -d 'App data dir path'
 complete -c @SELF@ -n '__fish_seen_subcommand_from new' -l explain -d 'Restore the full rationale'
-complete -c @SELF@ -n '__fish_seen_subcommand_from remove' -l purge -d 'Delete everything, after a typed confirmation'
+complete -c @SELF@ -n '__fish_seen_subcommand_from remove' -l purge -d 'Log out and delete everything, after a typed confirmation'
+complete -c @SELF@ -n '__fish_seen_subcommand_from remove' -l dry-run -d 'Show what it would do and change nothing'
 complete -c @SELF@ -n '__fish_seen_subcommand_from code idea' -l app -d 'Application to launch'
 complete -c @SELF@ -n '__fish_seen_subcommand_from app' -l applet -d 'Applet path'
 complete -c @SELF@ -n '__fish_seen_subcommand_from app' -l icon -d '1024px PNG'
@@ -6695,13 +6963,17 @@ PROFILES
                           restores the full rationale.
   list [--json]           Every profile with its root, account and session
                           count.
-  remove <name> [--purge] Retire a profile. It removes the registry entry and
+  remove <name> [--purge] [--dry-run]
+                          Retire a profile. It removes the registry entry and
                           prints everything else the profile still has on this
                           machine, with the command that deletes each one.
-                          --purge deletes the root, the app data dir and the
-                          launcher too, after you type the name back at a
-                          prompt, and only from a terminal. It never touches
-                          the credential, in either form.
+                          --purge also logs the account out with the agent's
+                          own logout, then deletes the root with every chat
+                          transcript in it, the app data dir and the launcher,
+                          after you type the name back at a prompt, and only
+                          from a terminal. Then it checks that each of them,
+                          and the login, is gone. --dry-run shows what either
+                          form would do and changes nothing.
 
 PINNED EXECUTION
   <name> [args...]        Run the agent's CLI pinned to that profile. A bare
@@ -6865,7 +7137,7 @@ EXIT CODES
   0  success, nothing to report
   1  usage error, unknown profile or agent, missing dependency,
      version --check found a newer release, or remove was aborted or
-     could not delete everything it was asked to
+     could not delete everything it was asked to, the login included
   2  doctor found an isolation problem
   3  verify found an assumption that no longer holds
   4  verify could not check something it wanted to check

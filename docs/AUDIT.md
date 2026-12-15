@@ -327,7 +327,7 @@ it is in [Daily use](USE.md#explain).
 | Code | Meaning |
 | --- | --- |
 | 0 | Success, nothing to report |
-| 1 | Usage error, unknown profile or agent, missing dependency, `version --check` found a newer release, or `remove` was aborted or could not delete everything |
+| 1 | Usage error, unknown profile or agent, missing dependency, `version --check` found a newer release, or `remove` was aborted or could not delete everything, the login included |
 | 2 | `doctor` found an isolation problem |
 | 3 | `verify` found an assumption that no longer holds |
 | 4 | `verify` could not check something it wanted to check |

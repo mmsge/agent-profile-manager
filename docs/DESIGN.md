@@ -22,7 +22,12 @@ directly. Do not copy them across, because a copied file is a file that drifts.
 
 The tool also never touches credentials beyond checking that one exists, never
 edits the agent's own state files by hand, and never migrates data between
-roots.
+roots. The one time a login is ended is `remove --purge`, and there the agent
+ends it with its own `claude auth logout`, pinned to the root being retired
+([F27](FACTS.md#f27-claude-auth-logout-deletes-the-login-for-the-pinned-root)).
+The tool runs that command and then checks the login is gone, the same
+existence check doctor makes; it never reads, writes or deletes the credential
+itself.
 
 ## A prompt that cannot lie
 
