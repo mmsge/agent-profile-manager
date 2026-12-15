@@ -1680,10 +1680,13 @@ cmd_list() {
 # this profile's own registry entry names, only after the name is typed back,
 # and only from a terminal.
 #
-# The credential is never touched either way. The command that deletes it is
-# printed and never run: this tool does not read, write or delete a
-# credential, and the command that ends an engagement is the last place to
-# start.
+# The tool itself never reads, writes or deletes a credential. A purge asks
+# the agent to log out with its own command, pinned to the root, and then
+# checks the login is gone the way doctor does, existence only. A plain
+# remove runs nothing, and prints the logout and the delete for the reader.
+#
+# --dry-run shows either form without changing anything, and needs no
+# terminal, so the plan can be read, saved or diffed before the day.
 # ---------------------------------------------------------------------------
 
 # path_claimed_by_other <profile> <path>: another profile whose registry entry
@@ -2108,10 +2111,16 @@ list of paths, and delete them yourself."
         printf '\n'
     fi
     remove_report_traces
-    [ -z "$_rm_purge" ] || remove_report_account
-    printf 'Then run: %s doctor\n' "$SELF"
-    printf 'A root no profile claims is D06 and a launcher no profile claims is D14, so\n'
-    printf 'both go quiet once those paths are gone.\n'
+    if [ -n "$_rm_purge" ]; then
+        remove_report_account
+        printf 'Then run: %s doctor --keychain-scan\n' "$SELF"
+        printf 'It reads the whole machine again, the Keychain included, so a login or a\n'
+        printf 'path left by anything this command could not see is found there.\n'
+    else
+        printf 'Then run: %s doctor\n' "$SELF"
+        printf 'A root no profile claims is D06 and a launcher no profile claims is D14, so\n'
+        printf 'both go quiet once those paths are gone.\n'
+    fi
 
     if [ -n "$_rm_purge" ] && [ -n "$_rm_left" ]; then
         return "$EX_ERR"
@@ -2328,8 +2337,8 @@ remove_report_account() {
     printf 'Not on this machine, so not deleted by this command:\n\n'
     printf '  Chats in the desktop app and on claude.ai are kept in the account itself.\n'
     printf '  Delete them at claude.ai, signed in as that account, or ask whoever\n'
-    printf '  administers it. The logout ends this machine'"'"'s login; sessions signed in\n'
-    printf '  elsewhere are ended from the account'"'"'s own settings at claude.ai.\n'
+    printf '  administers it. The logout ends the login on this machine only; a login\n'
+    printf '  on another device is not touched.\n'
     printf '\n'
 }
 
@@ -6045,7 +6054,8 @@ derived from the pinned root every time it is needed, so it cannot drift away
 from the root it names.
 
 The tool never reads, writes or moves a credential, never edits the agent's own
-state files, and never migrates data between roots.
+state files, and never migrates data between roots. When a profile is purged,
+the agent's own logout deletes the login, and the tool only checks it is gone.
 
 PROSE
 
@@ -6413,7 +6423,7 @@ _@SELF@_complete() {
             COMPREPLY=( $(compgen -W "--agent --root --app-data --explain" -- "$cur") )
             ;;
         remove)
-            COMPREPLY=( $(compgen -W "$(__@SELF@_profiles) --purge" -- "$cur") )
+            COMPREPLY=( $(compgen -W "$(__@SELF@_profiles) --purge --dry-run" -- "$cur") )
             ;;
         run|shell|env|path|desktop)
             COMPREPLY=( $(compgen -W "$(__@SELF@_profiles)" -- "$cur") )
@@ -6570,7 +6580,8 @@ _@SELF@() {
         remove)
             profiles=(${(f)"$(__@SELF@_profiles)"})
             _describe -t profiles 'profile' profiles
-            _arguments '--purge[delete everything, after a typed confirmation]'
+            _arguments '--purge[log out and delete everything, after a typed confirmation]' \
+                '--dry-run[show what it would do and change nothing]'
             ;;
         run|shell|env|path|desktop)
             profiles=(${(f)"$(__@SELF@_profiles)"})
@@ -6744,7 +6755,8 @@ complete -c @SELF@ -n '__fish_seen_subcommand_from new' -l agent -d Agent -a cla
 complete -c @SELF@ -n '__fish_seen_subcommand_from new' -l root -d 'Config root path'
 complete -c @SELF@ -n '__fish_seen_subcommand_from new' -l app-data -d 'App data dir path'
 complete -c @SELF@ -n '__fish_seen_subcommand_from new' -l explain -d 'Restore the full rationale'
-complete -c @SELF@ -n '__fish_seen_subcommand_from remove' -l purge -d 'Delete everything, after a typed confirmation'
+complete -c @SELF@ -n '__fish_seen_subcommand_from remove' -l purge -d 'Log out and delete everything, after a typed confirmation'
+complete -c @SELF@ -n '__fish_seen_subcommand_from remove' -l dry-run -d 'Show what it would do and change nothing'
 complete -c @SELF@ -n '__fish_seen_subcommand_from code idea' -l app -d 'Application to launch'
 complete -c @SELF@ -n '__fish_seen_subcommand_from app' -l applet -d 'Applet path'
 complete -c @SELF@ -n '__fish_seen_subcommand_from app' -l icon -d '1024px PNG'
@@ -6951,13 +6963,17 @@ PROFILES
                           restores the full rationale.
   list [--json]           Every profile with its root, account and session
                           count.
-  remove <name> [--purge] Retire a profile. It removes the registry entry and
+  remove <name> [--purge] [--dry-run]
+                          Retire a profile. It removes the registry entry and
                           prints everything else the profile still has on this
                           machine, with the command that deletes each one.
-                          --purge deletes the root, the app data dir and the
-                          launcher too, after you type the name back at a
-                          prompt, and only from a terminal. It never touches
-                          the credential, in either form.
+                          --purge also logs the account out with the agent's
+                          own logout, then deletes the root with every chat
+                          transcript in it, the app data dir and the launcher,
+                          after you type the name back at a prompt, and only
+                          from a terminal. Then it checks that each of them,
+                          and the login, is gone. --dry-run shows what either
+                          form would do and changes nothing.
 
 PINNED EXECUTION
   <name> [args...]        Run the agent's CLI pinned to that profile. A bare
